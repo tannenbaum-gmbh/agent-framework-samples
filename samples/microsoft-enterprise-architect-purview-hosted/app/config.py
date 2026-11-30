@@ -12,7 +12,8 @@ class Settings:
     project_endpoint: str
     model_deployment: str
     workiq_connection_name: str = ""
-    workiq_connection_id: str = ""
+    workiq_toolbox_name: str = ""
+    workiq_toolbox_version: str = ""
     purview_tenant_id: str = ""
     purview_app_id: str = ""
     purview_user_id: str = ""
@@ -38,7 +39,8 @@ def get_settings() -> Settings:
             or "gpt-5.3-codex-2"
         ),
         workiq_connection_name=os.environ.get("WORKIQ_CONNECTION_NAME", "").strip(),
-        workiq_connection_id=os.environ.get("WORKIQ_CONNECTION_ID", "").strip(),
+        workiq_toolbox_name=os.environ.get("WORKIQ_TOOLBOX_NAME", "").strip(),
+        workiq_toolbox_version=os.environ.get("WORKIQ_TOOLBOX_VERSION", "").strip(),
         purview_tenant_id=required_uuid("PURVIEW_TENANT_ID"),
         purview_app_id=required_uuid("PURVIEW_APP_ID"),
         purview_user_id=required_uuid("PURVIEW_USER_ID"),

@@ -17,7 +17,8 @@ approval. Use a disposable tenant and synthetic data.
 ```text
 Workshop user -> Foundry hosted Responses server
              -> Trusted user binding -> Purview chat middleware
-             -> FoundryChatClient -> Foundry-managed Learn / Work IQ MCP
+             -> FoundryChatClient -> model-side Microsoft Learn MCP
+             -> Agent Framework tools -> pinned Foundry Toolbox -> Work IQ MCP
              -> Purview response evaluation -> caller
 ```
 
@@ -33,8 +34,9 @@ Work IQ's delegated OAuth remains separate and unchanged.
 - Python 3.11+ locally; managed deployment uses `python_3_14`.
 - A Foundry project and an MCP-capable model deployment (default
   `gpt-5.3-codex-2`). Shared [`infra/`](../../infra) supplies the project/model.
-- `az login`, Foundry Project Manager for deployment, and Foundry User for
-  invocation. See the [hosted-agent source deployment guide](https://learn.microsoft.com/azure/foundry/agents/how-to/deploy-hosted-agent-code).
+- `az login`, Foundry Project Manager and ARM read access to the Work IQ project
+  connection for deployment. Check current invocation roles in the
+  [hosted-agent source deployment guide](https://learn.microsoft.com/azure/foundry/agents/how-to/deploy-hosted-agent-code).
 - Runtime outbound access to Foundry, Microsoft Graph, and MCP endpoints.
 - A disposable Microsoft 365 tenant with the E5 licensing, Purview configuration,
   and pay-as-you-go billing required by the linked integration guide.
@@ -43,10 +45,25 @@ Work IQ's delegated OAuth remains separate and unchanged.
 
 Reuse the original sample's [Work IQ and fictional guidelines setup](../microsoft-enterprise-architect-hosted/README.md#prerequisites-and-connections)
 in the **same project**. The Work IQ connection must target
-`https://workiq.svc.cloud.microsoft/mcp`, normally named `workshop-workiq-mcp`.
+`https://workiq.svc.cloud.microsoft/mcp`, named `WorkIQMCP` in `.env.example`.
 Complete delegated OAuth as the workshop user; Azure CLI login is not Work IQ
 consent. Microsoft Learn uses `https://learn.microsoft.com/api/mcp` without a
-connection. No toolbox or separate SharePoint MCP connection is used.
+connection. Deployment creates a dedicated Work IQ toolbox; no separate
+SharePoint MCP connection is used.
+
+Use an **OAuth2** connection for native Teams publishing and first-use per-user
+consent. Literal Entra OBO instead requires an **AgentOnBehalfOfUser** connection
+with `api://workiq.svc.cloud.microsoft/WorkIQAgent.Ask`, a configured
+[blueprint endpoint and delegated consent](https://learn.microsoft.com/azure/foundry/agents/how-to/configure-user-delegation),
+and invocation with a blueprint-audience user token. Teams Bot Service
+authorization alone does not establish blueprint access.
+
+The hosting SDK's `FoundryToolbox` forwards the opaque platform call ID on
+toolbox MCP requests. Foundry resolves the signed-in caller and applies the
+downstream delegated connection; Work IQ is no longer a direct model-side
+`MCPTool`. The runtime requires both platform user ID and call ID and never
+retries Work IQ as the host or another user. This does not change the separate,
+fixed-user Purview policy attribution.
 
 ## Configure and deploy
 
@@ -73,7 +90,7 @@ No secrets or tokens belong in `.env`, source, or the deployment ZIP.
 | --- | --- |
 | `FOUNDRY_PROJECT_ENDPOINT` | Foundry project endpoint |
 | `FOUNDRY_MODEL_DEPLOYMENT` | Model deployment name |
-| `WORKIQ_CONNECTION_NAME` | Existing Work IQ project connection |
+| `WORKIQ_CONNECTION_NAME` | Existing per-user OAuth2 or AgentOnBehalfOfUser project connection |
 | `PURVIEW_TENANT_ID` | Entra tenant UUID |
 | `PURVIEW_APP_ID` | Application/client UUID used as the Purview policy location |
 | `PURVIEW_USER_ID` | Licensed workshop user's directory **object UUID**, not UPN or agent ID |
@@ -83,10 +100,14 @@ existing app, for `PURVIEW_APP_ID`. This is an explicit policy location; it need
 not be the runtime identity and requires no client secret. All three Purview IDs
 are required and validated as UUIDs. There is no DLP opt-out flag.
 
-The deployer resolves and validates the Work IQ connection before uploading only
+The deployer resolves the Work IQ connection, validates its MCP target, and reads
+its ARM auth metadata (never credentials or `listSecrets`). It rejects shared
+or unknown auth types, permitting only `OAuth2` or `AgentOnBehalfOfUser`. It
+creates a version of `<agent-name>-workiq` and pins the runtime to that version
+via `WORKIQ_TOOLBOX_NAME` and `WORKIQ_TOOLBOX_VERSION`, before uploading only
 `main.py`, `requirements.txt`, and the runtime modules `app/__init__.py`,
 `agent.py`, `config.py`, `host.py`, and `purview.py`. It passes only non-secret
-endpoint/model/connection and Purview IDs to the runtime. Foundry installs
+endpoint/model values, toolbox name/version, and Purview IDs to the runtime. Foundry installs
 dependencies, creates a hosted Responses **2.0.0** version, and runs
 `python main.py`. Traffic switches only after the version becomes active;
 existing protocol/publishing settings are preserved. Failed versions remain for
@@ -94,6 +115,12 @@ diagnosis and the temporary ZIP is removed.
 
 Deployment **does not** grant Graph permissions, enable billing, or create
 Purview policies. Complete the following setup before invoking.
+
+For migration, remove old `WORKIQ_CONNECTION_ID` settings, set
+`WORKIQ_CONNECTION_NAME`, and redeploy. A new toolbox version is created on
+every deployment; existing versions are not silently changed. If an earlier
+deployment might have exposed another user's data, disable its distribution
+and follow your incident-response process before testing a separate pilot.
 
 ## Set up Microsoft Purview
 
@@ -194,7 +221,8 @@ python -m app.invoke "My credit card number is 4111 1111 1111 1111."
 ```
 
 The ordinary prompt must reach the model; the synthetic test card must return
-**Prompt blocked by policy** with **no model or MCP call**. Confirm that boundary
+**Prompt blocked by policy** with **no model call or Work IQ tool execution**
+(tool catalog discovery can occur before the prompt check). Confirm that boundary
 in runtime model/tool traces and inspect Purview Activity explorer. A successful
 response or empty action list is not proof of enforcement. An error/timeout must
 fail the turn, not return an unchecked answer. Reports can lag by a day.
@@ -204,10 +232,13 @@ and consent; 402 means check licensing/billing; no block means check the app ID,
 user scope, enforced UploadText rule, SIT match, and propagation. Do not enable
 `ignore_exceptions` or `ignore_payment_required` as a workaround.
 
-For **local runtime** testing, also set the full `WORKIQ_CONNECTION_ID` and select
-an identity with equivalent Graph permissions and Foundry access before running
-`python main.py`. An ordinary `az login` for deployment does not grant these
-permissions. With a delegated Graph token, the SDK uses the token's authenticated
+For local host startup, configure `WORKIQ_TOOLBOX_NAME` and
+`WORKIQ_TOOLBOX_VERSION` to a deployed pinned version and select an identity with
+the required Graph/Foundry access. A bare local Responses request lacks Foundry's
+signed-in caller context and is rejected; use the deployed endpoint to exercise
+Work IQ. Never fabricate platform identity headers in an untrusted client.
+An ordinary `az login` for deployment does not grant Graph permissions.
+With a delegated Graph token, the SDK uses the token's authenticated
 user in preference to the configured app-only fallback user; keep it the same
 workshop user and grant delegated permissions documented by each Graph API.
 
@@ -230,13 +261,23 @@ and framework-added context) and the response on every model round trip.
 Streaming is buffered for evaluation before release, so token-by-token delivery
 is unavailable. SDK authentication, billing, and service errors propagate.
 
-**Foundry executes native MCP tools server-side.** Python middleware cannot
-intercept intermediate MCP arguments/results before Foundry executes a tool or
-before a public MCP endpoint sees them. Purview is not per-tool authorization,
-transaction rollback, or proof that sensitive data never reaches Microsoft
-Learn. Keep the synthetic-data restriction, consent, source permissions, and
-Work IQ tenant policy. Use client-executed tools with explicit tool-boundary
-controls if every outbound tool payload needs inline DLP.
+**Work IQ calls now run as Agent Framework tools through the pinned toolbox.**
+Chat middleware evaluates model-generated function calls before execution and
+evaluates returned Work IQ content in the next model request. Toolbox discovery
+is not a model turn and is not gated by Purview. Microsoft Learn remains a
+native server-side MCP tool: Python cannot intercept intermediate Learn
+arguments/results before execution or before that public endpoint sees them.
+Purview is not per-tool authorization, transaction rollback, or proof that
+sensitive data never reaches Microsoft Learn. Keep the synthetic-data
+restriction, consent, source permissions, and Work IQ tenant policy. Add explicit
+tool-boundary controls if every outbound tool payload needs inline DLP.
+
+The base sample's `trace_managed_mcp` middleware remains ahead of Purview and
+reports completed/failed Microsoft Learn calls using the host's existing
+OpenTelemetry provider, without recording arguments, results, or error text.
+Work IQ executes through the framework/toolbox path instead of model-side
+`mcp_call` items. See the base sample's
+[tool telemetry verification](../microsoft-enterprise-architect-hosted/README.md#verify-agent-365-tool-telemetry).
 
 Model-side `store=False` remains enabled, but the outer Responses host and Purview
 collection policies may retain conversation data. Response replacement does not
@@ -264,8 +305,10 @@ python -m app.delete
 python -m app.delete --name custom-mea-purview-hosted
 ```
 
-Deletion leaves shared project/model resources, Work IQ connections, SharePoint
-content, and the original agents untouched. Have the administrator separately
+Deletion leaves shared project/model resources, Work IQ connections, toolbox
+versions, SharePoint content, and the original agents untouched. Review/remove
+only this sample's unused `<agent-name>-workiq` versions separately.
+Have the administrator separately
 review/remove only workshop-created Purview policies, role assignments, and app
 registrations, subject to retention requirements. Hosted compute, model/MCP
 calls, and Purview APIs/ingestion can incur charges.
@@ -278,7 +321,8 @@ pytest
 ```
 
 Tests cover the copied sample's connection validation, ZIP allowlist, deployment
-and routing, cleanup, and Responses/MCP caller-context forwarding. Purview tests
+and routing, cleanup, delegated-only connection validation, pinned toolbox
+transport/caller-context forwarding, consent errors, and MCP telemetry. Purview tests
 exercise the installed SDK with mocked Graph/model I/O, including input blocking,
 error propagation, trusted user binding, and response/stream evaluation.
 They do not verify live identity grants, billing, policy propagation, model

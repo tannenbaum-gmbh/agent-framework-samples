@@ -24,7 +24,10 @@ def purview_credential():
 
 @pytest.fixture
 def purview_graph(monkeypatch):
-    state = {"requests": [], "block_activity": None, "status": 200, "timeout": False}
+    state = {
+        "requests": [], "block_activity": None, "block_text": None,
+        "status": 200, "timeout": False,
+    }
 
     def transport(request):
         state["requests"].append(request)
@@ -37,11 +40,17 @@ def purview_graph(monkeypatch):
             activity = payload["contentToProcess"]["activityMetadata"]["activity"]
             actions = (
                 [{"action": "restrictAccess", "restrictionAction": "block"}]
-                if activity == state["block_activity"] else []
+                if activity == state["block_activity"] and (
+                    state["block_text"] is None or state["block_text"] in json.dumps(payload)
+                ) else []
             )
             return httpx.Response(200, json={"id": "test-evaluation", "policyActions": actions})
         if request.url.path.endswith("/compute"):
-            return httpx.Response(200, json={"value": []})
+            return httpx.Response(200, json={"value": [{
+                "activities": ["uploadText", "downloadText"],
+                "locations": payload["locations"],
+                "executionMode": "evaluateInline",
+            }]})
         return httpx.Response(200, json={})
 
     original_init = PurviewClient.__init__
