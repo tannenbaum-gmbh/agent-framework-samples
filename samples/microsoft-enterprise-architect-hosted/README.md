@@ -78,7 +78,9 @@ Reuse the prompt sample's setup in the **same Foundry project**:
    For literal Entra OBO, use a separate `AgentOnBehalfOfUser` connection
    with `api://workiq.svc.cloud.microsoft/WorkIQAgent.Ask`, configure the
    [agent blueprint endpoint and delegated consent](https://learn.microsoft.com/azure/foundry/agents/how-to/configure-user-delegation),
-   and invoke with a blueprint-audience user token. Teams publishing's Bot
+   and invoke with a blueprint-audience user token. See the
+   [Bicep connection setup](#work-iq-agentonbehalfofuser-connection-preview)
+   below. Teams publishing's Bot
    Service authorization alone does not establish blueprint access. Use
    `OAuth2` for the Teams pilot unless blueprint delegation is verified on
    that surface. Entra consent may already have been granted by an admin.
@@ -154,6 +156,101 @@ Rerunning deployment creates another version and switches endpoint traffic.
 Use `--name custom-mea-hosted` on **deploy, invoke, and delete** to isolate
 another deployment. Invocation uses the named hosted endpoint, not
 `agent_reference` or the prompt sample's `--version` option.
+
+### Work IQ AgentOnBehalfOfUser connection (preview)
+
+[`workiq-agent-obo.bicep`](workiq-agent-obo.bicep) creates a separate project
+connection with the [documented Work IQ delegated scope and properties](https://learn.microsoft.com/azure/foundry/agents/how-to/configure-user-delegation#configure-agentonbehalfofuser-preview).
+It targets an **existing** project; it does not create an account or project,
+configure the agent endpoint, or grant consent.
+
+The connection uses ARM API `2025-04-01-preview` as an **unverified version
+assumption**. The published Bicep schema doesn't list this preview auth type
+or `scopes`, so the template uses `any()` to bypass Bicep's type checking.
+That does not guarantee that the Azure resource provider accepts or persists
+the properties. A successful compilation is not a successful live deployment.
+
+Configure the existing agent endpoint with `AgentBlueprint` first, as described
+in [Agent blueprint authentication](#agent-blueprint-authentication-preview).
+Use the same agent's blueprint when granting Work IQ delegated permission and
+consent. A separate agent name has its own blueprint and may need separate
+consent. Keep the existing OAuth connection for rollback.
+
+The following **Bash** example reads the existing connection's ARM ID from the
+project endpoint in the trusted `.env`, rather than deriving account or project
+names from the hostname. It requires `az login`, Foundry connection-read access,
+and permission to deploy project connections. Run it from this directory after
+editing `.env` to name an existing project connection:
+
+```bash
+(
+  set -euo pipefail
+  set -a
+  source .env
+  set +a
+  : "${FOUNDRY_PROJECT_ENDPOINT:?Set the project endpoint in .env}"
+  : "${WORKIQ_CONNECTION_NAME:?Set an existing connection name in .env}"
+
+  encoded_name=$(python -c 'import sys; from urllib.parse import quote; print(quote(sys.argv[1], safe=""))' "$WORKIQ_CONNECTION_NAME")
+  connection_id=$(az rest --method get --resource https://ai.azure.com \
+    --url "${FOUNDRY_PROJECT_ENDPOINT%/}/connections/${encoded_name}?api-version=v1" \
+    --query id -o tsv)
+  IFS=/ read -r -a id <<< "$connection_id"
+  if [[ ${#id[@]} -ne 13 || -n ${id[0]} ||
+        ${id[1],,} != subscriptions || ${id[3],,} != resourcegroups ||
+        ${id[5],,} != providers || ${id[6],,} != microsoft.cognitiveservices ||
+        ${id[7],,} != accounts || ${id[9],,} != projects ||
+        ${id[11],,} != connections ]]; then
+    echo "Expected an ARM project connection ID; resolve the project ARM ID manually instead." >&2
+    exit 1
+  fi
+  for index in 2 4 8 10 12; do
+    if [[ -z ${id[$index]} || ${id[$index]} == . || ${id[$index]} == .. ]]; then
+      echo "Invalid project connection ID." >&2
+      exit 1
+    fi
+  done
+
+  # Choose a name not already used by any connection in this project.
+  new_connection=WorkIQAgentOBO
+  az deployment group what-if \
+    --subscription "${id[2]}" --resource-group "${id[4]}" \
+    --template-file workiq-agent-obo.bicep \
+    --parameters foundryAccountName="${id[8]}" foundryProjectName="${id[10]}" \
+                 connectionName="$new_connection"
+)
+```
+
+Inspect the what-if result: it must target the intended project and **create** a
+new connection. Stop if it would modify an existing one; ARM deployment can
+overwrite a connection with the same name. After review, rerun the block with
+`what-if` replaced by `create`. If the existing connection lookup or ARM ID
+validation fails, obtain the project's subscription, resource group, account
+and project names from an administrator and supply them directly to the same
+deployment command. Do not guess from the endpoint hostname.
+
+After creation, read the connection's non-secret ARM metadata and check the
+returned target, `authType`, and scopes. For example, copy the deployment's
+`connectionResourceId` output and run:
+
+```bash
+CONNECTION_ARM_ID='<connectionResourceId from deployment output>'
+az rest --method get \
+  --url "https://management.azure.com${CONNECTION_ARM_ID}?api-version=2025-06-01" \
+  --query '{target:properties.target,authType:properties.authType,scopes:properties.scopes,metadata:properties.metadata}' \
+  -o json
+```
+
+A missing or altered property, or an unsupported API error, requires
+investigation with Foundry; do not assume OBO works. Once verified, set
+`WORKIQ_CONNECTION_NAME=WorkIQAgentOBO` in `.env` (or use your chosen new
+name), source it again, and deploy a new hosted version with
+`python -m app.deploy --enable-agent-blueprint`. This routes 100% of the named
+endpoint to the new version. Invoke with
+`python -m app.invoke --auth agent-blueprint` and test a Work IQ call as a
+signed-in user. Blueprint-audience tokens are not themselves Work IQ tokens:
+Foundry must obtain a delegated downstream token, subject to Work IQ consent
+and tenant policy. Retain the old OAuth connection to roll back.
 
 ### Agent blueprint authentication (preview)
 
