@@ -134,6 +134,8 @@ remotely, creates a **hosted** version advertising Responses **2.0.0**, and runs
 authorization schemes, including Teams publishing, are preserved. No routing
 change happens on provisioning failure. Failed versions remain for
 troubleshooting; the temporary local ZIP is always removed.
+`--enable-agent-blueprint` additionally opts in to the endpoint authorization
+change described below.
 
 The runtime receives only non-secret endpoint/model values and
 `WORKIQ_TOOLBOX_NAME` and `WORKIQ_TOOLBOX_VERSION`. A bare local Responses
@@ -152,6 +154,110 @@ Rerunning deployment creates another version and switches endpoint traffic.
 Use `--name custom-mea-hosted` on **deploy, invoke, and delete** to isolate
 another deployment. Invocation uses the named hosted endpoint, not
 `agent_reference` or the prompt sample's `--version` option.
+
+### Agent blueprint authentication (preview)
+
+By default, `app.invoke` uses `DefaultAzureCredential` to request a Foundry
+token and requires the endpoint's `AzureRbac` (or `Entra`) scheme and an
+appropriate Azure role. To opt in to delegated Agent Blueprint access:
+
+```bash
+# Sign in as the intended user, not a service principal.
+az login --tenant "<tenant-id>"
+python -m app.deploy --enable-agent-blueprint
+```
+
+This creates and routes a new hosted version. After it becomes active, deployment
+reads the endpoint, preserves its existing schemes and protocols, adds
+`AgentBlueprint` with Entra isolation and an Azure CLI-only `allowed_clients`
+list if absent, and reads it back. If the endpoint or its scheme array is absent,
+it explicitly retains the default `AzureRbac` scheme. The update replaces the
+whole array; avoid concurrent endpoint changes. Check the returned configuration
+after deployment. If verification fails, the update may already have taken effect.
+
+If `AgentBlueprint` already exists, deployment **does not change** its rules:
+an omitted client list remains unrestricted for delegated clients, while a
+list excluding Azure CLI or header-based isolation causes an error before
+routing. An empty `allowed_clients` list blocks all requests. Review existing
+audience, tenant, principal, and required-scope restrictions too; allowing
+Azure CLI alone doesn't guarantee access. See
+[token-validation rules](https://learn.microsoft.com/azure/foundry/agents/how-to/configure-agent-endpoint-authorization#token-validation-rules).
+
+To inspect the blueprint ID and all endpoint schemes with management access:
+
+```bash
+az rest --method get --resource https://ai.azure.com \
+  --url "${FOUNDRY_PROJECT_ENDPOINT%/}/agents/mea-hosted-agent?api-version=v1" \
+  --query '{blueprint:blueprint.client_id,schemes:agent_endpoint.authorization_schemes}' -o json
+```
+
+Replace the agent name for a custom deployment. If an existing nonempty
+`allowed_clients` list must also allow Azure CLI, have an authorized endpoint
+administrator add `04b07795-8ddb-461a-bbee-02f9e1bf7b46` to that list using
+the documented endpoint PATCH. Retain the other client IDs, validation rules,
+and **all** other authorization schemes; the PATCH replaces the entire array.
+Read it back before rerunning deployment. Do not convert an omitted list to a
+restricted list or change header isolation without reviewing existing clients.
+
+For normal Azure CLI user login, the caller application ID is
+`04b07795-8ddb-461a-bbee-02f9e1bf7b46`, **not** the blueprint ID. The
+endpoint's `allowed_clients` rule controls endpoint acceptance; it does not
+grant the Azure CLI application permission to obtain a token. An administrator
+or blueprint owner must separately preauthorize Azure CLI for the blueprint's
+delegated permission (normally `access_agent`), or arrange appropriate user or
+admin consent as described in
+[agent blueprint access](https://learn.microsoft.com/azure/foundry/agents/how-to/configure-agent-endpoint-authorization#authorize-the-client-to-request-an-agent-blueprint-token).
+This can require tenant administrator action. Allowlisting a client also affects
+app-only endpoint authorization; don't add other client IDs without reviewing
+their access. The sample does not modify Entra registrations or grant consent.
+
+Once configured:
+
+```bash
+python -m app.invoke --auth agent-blueprint "What can you do?"
+```
+
+The invocation reuses the Azure CLI session and requests the delegated scope
+`api://<blueprint-client-id>/access_agent`; it does not exchange a Foundry
+token. It uses `az account get-access-token --scope` because the Python
+`AzureCliCredential` converts its input to a resource rather than requesting
+the explicit delegated scope. The token provider caches and refreshes the
+result. A new sign-in or consent may still be required by tenant policy.
+The script queries the named agent's `blueprint.client_id` with
+`AzureCliCredential` using Foundry management access. This lookup needs a
+Foundry role. The CLI client ID identifies the caller and cannot be inferred
+from the agent's blueprint ID.
+
+If the resource URI is customized, the metadata is unavailable, or the caller
+has endpoint access but no management access, supply the actual resource URI
+and skip the lookup:
+
+```bash
+python -m app.invoke --auth agent-blueprint \
+  --blueprint-resource "api://<actual-blueprint-resource>" \
+  --tenant-id "<tenant-id>" "What can you do?"
+```
+
+This option appends `/access_agent`. If the delegated permission name is also
+customized, supply the complete permission instead:
+
+```bash
+python -m app.invoke --auth agent-blueprint \
+  --blueprint-scope "api://<actual-blueprint-resource>/<delegated-permission>" \
+  --tenant-id "<tenant-id>" "What can you do?"
+```
+
+Use the configured resource and permission, not an `allowed_audiences`
+override. The invocation uses the same named endpoint as the default path.
+Test allowed and denied users and clients against the deployed endpoint.
+
+For `AgentOnBehalfOfUser`, also configure the Work IQ connection and downstream
+delegated permissions/consent as described in
+[user delegation](https://learn.microsoft.com/azure/foundry/agents/how-to/configure-user-delegation).
+Blueprint endpoint access alone does not grant Work IQ access. This CLI option
+is intended for delegated user authentication, not app-only tokens: the hosted
+agent requires a signed-in user and call ID for Work IQ. Live endpoint acceptance,
+delegation, and caller isolation must be verified in the target tenant.
 
 ## Invoke
 
@@ -183,7 +289,8 @@ then check the agent's Activity and Single Agent Map in the Microsoft 365 admin
 center. If the span exists but Activity is missing, check the hosted runtime's
 Agent 365 exporter logs before changing tool instrumentation.
 
-Calls do not require an interactive terminal or tool-use approval. Unexpected
+Calls use existing credentials and do not require tool-use approval. Azure CLI
+may require a prior interactive sign-in. Unexpected
 MCP approval requests fail with a redeployment instruction rather than being
 silently approved. Failed/incomplete responses, MCP errors, and OAuth consent
 requests are reported explicitly. Complete consent in the trusted Foundry
@@ -263,6 +370,7 @@ pytest
 Tests cover direct MCP payloads with full catalogs and no per-call approvals,
 connection resolution/validation, ZIP contents, hosted deployment/routing and
 failure handling, published protocol preservation, resource cleanup, CLI
+blueprint token selection and
 error reporting, and the real Responses host and Foundry chat client's
 MCP serialization, caller-context forwarding, and connection cleanup using
 mocked HTTP. They do **not** verify live provisioning, consent/billing, source

@@ -13,6 +13,7 @@ from zipfile import ZIP_DEFLATED, ZipFile
 from azure.ai.projects import AIProjectClient
 from azure.ai.projects.models import (
     AgentEndpointConfig,
+    AgentEndpointAuthorizationScheme,
     AgentEndpointProtocol,
     CodeConfiguration,
     CodeDependencyResolution,
@@ -32,6 +33,47 @@ from azure.identity import DefaultAzureCredential
 
 from .agent import AGENT_NAME, WORKIQ_MCP_URL
 from .config import get_settings
+
+AZURE_CLI_CLIENT_ID = "04b07795-8ddb-461a-bbee-02f9e1bf7b46"
+
+
+def contains_configuration(actual: object, expected: object) -> bool:
+    if isinstance(expected, dict):
+        return isinstance(actual, dict) and all(
+            key in actual and contains_configuration(actual[key], value) for key, value in expected.items()
+        )
+    if isinstance(expected, list):
+        return isinstance(actual, list) and len(actual) == len(expected) and all(
+            contains_configuration(actual_item, expected_item)
+            for actual_item, expected_item in zip(actual, expected)
+        )
+    return actual == expected
+
+
+def enable_blueprint_scheme(endpoint: AgentEndpointConfig | None) -> list[AgentEndpointAuthorizationScheme]:
+    existing = endpoint.authorization_schemes if endpoint else None
+    schemes = list(existing) if existing is not None else [
+        AgentEndpointAuthorizationScheme({
+            "type": "AzureRbac", "isolation_key_source": {"kind": "Entra"},
+        })
+    ]
+    for scheme in schemes:
+        if scheme.get("type") == "AgentBlueprint":
+            rules = scheme.get("token_validation_rules") or {}
+            allowed = rules.get("allowed_clients")
+            isolation = scheme.get("isolation_key_source") or {}
+            if (allowed is not None and AZURE_CLI_CLIENT_ID not in allowed) or isolation.get("kind") == "Header":
+                raise RuntimeError(
+                    "Existing AgentBlueprint rules do not allow delegated Azure CLI access. "
+                    "Review isolation and allowed_clients manually; deployment will not alter existing rules."
+                )
+            return schemes
+    schemes.append(AgentEndpointAuthorizationScheme({
+        "type": "AgentBlueprint",
+        "isolation_key_source": {"kind": "Entra"},
+        "token_validation_rules": {"allowed_clients": [AZURE_CLI_CLIENT_ID]},
+    }))
+    return schemes
 
 
 def get_connection_auth_type(connection_id: str, credential: TokenCredential) -> str:
@@ -83,6 +125,10 @@ def wait_until_active(
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--name", default=AGENT_NAME)
+    parser.add_argument(
+        "--enable-agent-blueprint", action="store_true",
+        help="Add an Azure CLI-restricted AgentBlueprint scheme if none exists (preview).",
+    )
     args = parser.parse_args()
     settings = get_settings()
     if not settings.workiq_connection_name:
@@ -144,6 +190,10 @@ def main() -> None:
         protocols = endpoint.protocol_configuration if endpoint else None
         protocols = protocols or ProtocolConfiguration()
         protocols.responses = ResponsesProtocolConfiguration()
+        schemes = (
+            enable_blueprint_scheme(endpoint) if args.enable_agent_blueprint
+            else endpoint.authorization_schemes if endpoint else None
+        )
         project.agents.update_details(
             agent_name=args.name,
             agent_endpoint=AgentEndpointConfig(
@@ -151,9 +201,24 @@ def main() -> None:
                     FixedRatioVersionSelectionRule(agent_version=agent.version, traffic_percentage=100)
                 ]),
                 protocol_configuration=protocols,
-                authorization_schemes=endpoint.authorization_schemes if endpoint else None,
+                authorization_schemes=schemes,
             ),
         )
+        if args.enable_agent_blueprint:
+            updated_endpoint = project.agents.get(agent_name=args.name).agent_endpoint
+            updated_schemes = updated_endpoint.authorization_schemes if updated_endpoint else None
+            if not updated_schemes or not any(scheme.get("type") == "AgentBlueprint" for scheme in updated_schemes):
+                raise RuntimeError("Endpoint update did not return an AgentBlueprint scheme; inspect the agent configuration.")
+            enable_blueprint_scheme(updated_endpoint)
+            for expected in schemes or []:
+                if not any(
+                    contains_configuration(actual.as_dict(), expected.as_dict()) for actual in updated_schemes
+                ):
+                    raise RuntimeError(
+                        "Endpoint did not retain an expected authorization scheme or rule; "
+                        "inspect its configuration."
+                    )
+            print("AgentBlueprint endpoint scheme verified; Azure CLI still requires delegated permission and consent.")
         print(f"Agent endpoint routed to version {agent.version}", flush=True)
         print("Microsoft Learn: full MCP catalog; all tool calls auto-approved.")
         print("Work IQ: full catalog, including SharePoint; all tool calls auto-approved.")
