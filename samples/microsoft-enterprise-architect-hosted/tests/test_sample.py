@@ -1,20 +1,21 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
 import runpy
 import time
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 from zipfile import ZipFile
 
 import httpx
 import httpx2
 import pytest
 from requests import Response, Session
-from agent_framework import ChatContext, ChatResponse
+from agent_framework import ChatContext, ChatResponse, Message, MiddlewareTermination, ResponseStream
 from agent_framework_foundry_hosting import ResponsesHostServer, _toolbox
 from azure.ai.projects import AIProjectClient
 from azure.ai.projects.models import AgentEndpointConfig
@@ -37,6 +38,8 @@ SETTINGS = Settings(
     "https://example.services.ai.azure.com/api/projects/demo", "workshop-model",
     workiq_connection_name="workshop-workiq-mcp",
     workiq_toolbox_name="mea-hosted-agent-workiq", workiq_toolbox_version="2",
+    agent365_agent_id="11111111-1111-1111-1111-111111111111",
+    agent365_tenant_id="22222222-2222-2222-2222-222222222222",
 )
 
 
@@ -46,6 +49,9 @@ def clean_environment(monkeypatch):
     for name in (
         "FOUNDRY_PROJECT_ENDPOINT", "FOUNDRY_MODEL_DEPLOYMENT", "AZURE_AI_MODEL_DEPLOYMENT_NAME",
         "WORKIQ_CONNECTION_NAME", "WORKIQ_TOOLBOX_NAME", "WORKIQ_TOOLBOX_VERSION",
+        "AGENT365_AGENT_ID", "AGENT365_TENANT_ID",
+        "FOUNDRY_AGENT_ID", "FOUNDRY_AGENT_TENANT_ID", "AZURE_TENANT_ID",
+        "APPLICATIONINSIGHTS_CONNECTION_STRING", "APPLICATIONINSIGHTS_AUTH_MODE",
     ):
         monkeypatch.delenv(name, raising=False)
 
@@ -99,6 +105,59 @@ def test_configuration_requires_endpoint_and_supports_hosted_model(monkeypatch):
     assert get_settings().model_deployment == "local-model"
 
 
+def test_telemetry_identity_defaults_to_foundry_environment(monkeypatch):
+    monkeypatch.setenv("FOUNDRY_PROJECT_ENDPOINT", SETTINGS.project_endpoint)
+    monkeypatch.setenv("FOUNDRY_AGENT_ID", f" {SETTINGS.agent365_agent_id} ")
+    monkeypatch.setenv("FOUNDRY_AGENT_TENANT_ID", f" {SETTINGS.agent365_tenant_id} ")
+    monkeypatch.setenv("AZURE_TENANT_ID", "another-tenant")
+    monkeypatch.setenv("AGENT365_AGENT_ID", " ")
+    monkeypatch.setenv("AGENT365_TENANT_ID", " ")
+    settings = get_settings()
+    assert settings.agent365_agent_id == SETTINGS.agent365_agent_id
+    assert settings.agent365_tenant_id == SETTINGS.agent365_tenant_id
+
+
+def test_explicit_telemetry_identity_overrides_hosted_defaults(monkeypatch):
+    monkeypatch.setenv("FOUNDRY_PROJECT_ENDPOINT", SETTINGS.project_endpoint)
+    monkeypatch.setenv("FOUNDRY_AGENT_ID", "hosted-agent")
+    monkeypatch.setenv("FOUNDRY_AGENT_TENANT_ID", "hosted-tenant")
+    monkeypatch.setenv("AGENT365_AGENT_ID", f" {SETTINGS.agent365_agent_id} ")
+    monkeypatch.setenv("AGENT365_TENANT_ID", f" {SETTINGS.agent365_tenant_id} ")
+    settings = get_settings()
+    assert settings.agent365_agent_id == SETTINGS.agent365_agent_id
+    assert settings.agent365_tenant_id == SETTINGS.agent365_tenant_id
+
+
+def test_telemetry_tenant_falls_back_to_azure_environment(monkeypatch):
+    monkeypatch.setenv("FOUNDRY_PROJECT_ENDPOINT", SETTINGS.project_endpoint)
+    monkeypatch.setenv("AZURE_TENANT_ID", f" {SETTINGS.agent365_tenant_id} ")
+    assert get_settings().agent365_tenant_id == SETTINGS.agent365_tenant_id
+
+
+@pytest.mark.parametrize("fallback", ["FOUNDRY_AGENT_TENANT_ID", "AZURE_TENANT_ID"])
+def test_telemetry_tenant_domain_override_does_not_mask_hosted_guid(monkeypatch, fallback):
+    monkeypatch.setenv("FOUNDRY_PROJECT_ENDPOINT", SETTINGS.project_endpoint)
+    monkeypatch.setenv("AGENT365_TENANT_ID", "example.onmicrosoft.com")
+    monkeypatch.setenv("FOUNDRY_AGENT_TENANT_ID", "example.onmicrosoft.com")
+    monkeypatch.setenv(fallback, SETTINGS.agent365_tenant_id)
+    assert get_settings().agent365_tenant_id == SETTINGS.agent365_tenant_id
+
+
+def test_telemetry_tenant_normalizes_guid(monkeypatch):
+    monkeypatch.setenv("FOUNDRY_PROJECT_ENDPOINT", SETTINGS.project_endpoint)
+    monkeypatch.setenv("AGENT365_TENANT_ID", " ABCDEFAB-1234-5678-90AB-ABCDEFABCDEF ")
+    assert get_settings().agent365_tenant_id == "abcdefab-1234-5678-90ab-abcdefabcdef"
+
+
+@pytest.mark.parametrize("name", ["AGENT365_TENANT_ID", "FOUNDRY_AGENT_TENANT_ID", "AZURE_TENANT_ID"])
+def test_telemetry_tenant_rejects_domain_without_guid_fallback(monkeypatch, name):
+    monkeypatch.setenv("FOUNDRY_PROJECT_ENDPOINT", SETTINGS.project_endpoint)
+    monkeypatch.setenv(name, "example.onmicrosoft.com")
+    with pytest.raises(ValueError, match="requires a tenant GUID") as error:
+        get_settings()
+    assert name in str(error.value)
+
+
 def test_workiq_configuration_separates_connection_from_runtime_toolbox(monkeypatch):
     monkeypatch.setenv("FOUNDRY_PROJECT_ENDPOINT", SETTINGS.project_endpoint)
     assert get_settings().workiq_connection_name == ""
@@ -133,6 +192,7 @@ def test_agent_routes_workiq_only_through_pinned_toolbox(monkeypatch):
         middleware=[agent.trace_managed_mcp],
     )
     options = factory.call_args.kwargs
+    assert options["id"] == SETTINGS.agent365_agent_id
     assert options["name"] == "mea-hosted-agent"
     assert "Mermaid" in options["instructions"]
     assert "never overwrite existing files" in " ".join(options["instructions"].split())
@@ -145,6 +205,93 @@ def test_agent_routes_workiq_only_through_pinned_toolbox(monkeypatch):
         credential, name="WorkIQ",
         url=f"{SETTINGS.project_endpoint}/toolboxes/mea-hosted-agent-workiq/versions/2/mcp?api-version=v1",
     )
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_purview_binds_trusted_user_and_blocks_before_model(monkeypatch, stream):
+    user_id = "11111111-1111-1111-1111-111111111111"
+    monkeypatch.setattr(agent, "get_request_context", lambda: SimpleNamespace(user_id=user_id))
+
+    async def run():
+        middleware = agent.HostedPurviewMiddleware(credential=MagicMock(), settings={})
+        processor = AsyncMock()
+        processor.process_messages.return_value = (True, user_id)
+        monkeypatch.setattr(middleware, "_processor", processor)
+        original = Message(role="user", contents=["Sensitive prompt"], author_name="spoofed")
+        original.additional_properties = {"user_id": "spoofed", "other": "preserved"}
+        context = ChatContext(client=MagicMock(), messages=[original], options={}, stream=stream)
+        call_next = AsyncMock()
+        try:
+            with pytest.raises(MiddlewareTermination):
+                await middleware.process(context, call_next)
+            call_next.assert_not_awaited()
+            checked = processor.process_messages.call_args.args[0][0]
+            assert checked.author_name == user_id
+            assert checked.additional_properties == {"user_id": user_id, "other": "preserved"}
+            assert original.author_name == "spoofed"
+            assert original.additional_properties["user_id"] == "spoofed"
+            if stream:
+                assert isinstance(context.result, ResponseStream)
+                updates = [update async for update in context.result]
+                assert "Prompt blocked by policy" in "".join(update.text for update in updates)
+            else:
+                assert context.result.text == "Prompt blocked by policy"
+        finally:
+            await middleware._client.close()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("block_response", [False, True])
+def test_purview_evaluates_response_after_allowed_prompt(monkeypatch, block_response):
+    user_id = "11111111-1111-1111-1111-111111111111"
+    monkeypatch.setattr(agent, "get_request_context", lambda: SimpleNamespace(user_id=user_id))
+
+    async def run():
+        middleware = agent.HostedPurviewMiddleware(credential=MagicMock(), settings={})
+        processor = AsyncMock()
+        processor.process_messages.side_effect = [(False, user_id), (block_response, user_id)]
+        monkeypatch.setattr(middleware, "_processor", processor)
+        context = ChatContext(
+            client=MagicMock(), messages=[Message(role="user", contents=["Question"])],
+            options={}, stream=False,
+        )
+
+        async def respond():
+            context.result = ChatResponse(messages=[Message(role="assistant", contents=["Answer"])])
+
+        try:
+            await middleware.process(context, respond)
+            assert processor.process_messages.await_count == 2
+            assert context.result.text == ("Response blocked by policy" if block_response else "Answer")
+        finally:
+            await middleware._client.close()
+
+    asyncio.run(run())
+
+
+def test_purview_errors_fail_closed_before_model(monkeypatch):
+    user_id = "11111111-1111-1111-1111-111111111111"
+    monkeypatch.setattr(agent, "get_request_context", lambda: SimpleNamespace(user_id=user_id))
+
+    async def run():
+        middleware = agent.HostedPurviewMiddleware(credential=MagicMock(), settings={})
+        processor = AsyncMock()
+        processor.process_messages.side_effect = RuntimeError("Purview unavailable")
+        monkeypatch.setattr(middleware, "_processor", processor)
+        context = ChatContext(
+            client=MagicMock(), messages=[Message(role="user", contents=["Question"])],
+            options={}, stream=False,
+        )
+        call_next = AsyncMock()
+        try:
+            with pytest.raises(RuntimeError, match="Purview unavailable"):
+                await middleware.process(context, call_next)
+            call_next.assert_not_awaited()
+        finally:
+            await middleware._client.close()
+
+    asyncio.run(run())
 
 
 @pytest.mark.parametrize("field", ["workiq_toolbox_name", "workiq_toolbox_version"])
@@ -272,6 +419,8 @@ def test_deploy_resolves_connection_packages_runtime_and_routes(monkeypatch, tra
         "AZURE_AI_MODEL_DEPLOYMENT_NAME": "workshop-model",
         "WORKIQ_TOOLBOX_NAME": SETTINGS.workiq_toolbox_name,
         "WORKIQ_TOOLBOX_VERSION": SETTINGS.workiq_toolbox_version,
+        "AGENT365_AGENT_ID": SETTINGS.agent365_agent_id,
+        "AGENT365_TENANT_ID": SETTINGS.agent365_tenant_id,
     }
     project.agents.get_version.assert_called_once_with(agent_name="custom-hosted", agent_version="3")
     route = project.agents.update_details.call_args.kwargs
@@ -284,6 +433,21 @@ def test_deploy_resolves_connection_packages_runtime_and_routes(monkeypatch, tra
     }
     project.agents.create_version.assert_not_called()
     project.connections.get_credentials.assert_not_called()
+
+
+def test_deploy_allows_platform_to_supply_telemetry_identity(monkeypatch):
+    project, _ = clients(monkeypatch, deploy, ["deploy"])
+    monkeypatch.setattr(
+        deploy, "get_settings", lambda: replace(SETTINGS, agent365_agent_id="", agent365_tenant_id=""),
+    )
+    deploy.main()
+    environment = project.agents.create_version_from_code.call_args.kwargs["definition"].as_dict()[
+        "environment_variables"
+    ]
+    assert "AGENT365_AGENT_ID" not in environment
+    assert "AGENT365_TENANT_ID" not in environment
+    assert "FOUNDRY_AGENT_ID" not in environment
+    assert "FOUNDRY_AGENT_TENANT_ID" not in environment
 
 
 def test_zip_allowlist_excludes_secrets_and_entry_point_runs_host(tmp_path, monkeypatch):
@@ -478,14 +642,74 @@ def test_host_factory_is_request_scoped_and_closes_credential(monkeypatch):
     server = MagicMock()
     monkeypatch.setattr(host, "get_settings", lambda: SETTINGS)
     monkeypatch.setattr(host, "DefaultAzureCredential", lambda: credential)
-    monkeypatch.setattr(host, "create_agent", factory)
-    monkeypatch.setattr(host, "ResponsesHostServer", server)
+    telemetry = MagicMock()
+    monkeypatch.setattr(host, "use_microsoft_opentelemetry", telemetry)
+    monkeypatch.setattr(agent, "create_agent", factory)
+    monkeypatch.setattr("agent_framework_foundry_hosting.ResponsesHostServer", server)
+    server.side_effect = lambda **kwargs: (
+        telemetry.assert_called_once(), server.return_value,
+    )[1]
     host.main()
+    assert server.call_args.kwargs["configure_observability"] is None
+    assert telemetry.call_args.kwargs["enable_a365"] is True
+    assert telemetry.call_args.kwargs["a365_use_s2s_endpoint"] is True
+    assert telemetry.call_args.kwargs["a365_enable_observability_exporter"] is True
+    assert telemetry.call_args.kwargs["enable_sensitive_data"] is False
     request_factory = server.call_args.kwargs["agent"]
     assert request_factory() is not request_factory()
     factory.assert_called_with(SETTINGS, credential)
     server.return_value.run.assert_called_once_with()
     credential.__exit__.assert_called_once()
+
+
+@pytest.mark.parametrize("auth_mode", ["", "Entra"])
+def test_telemetry_preserves_application_insights_export(monkeypatch, auth_mode):
+    telemetry = MagicMock()
+    monkeypatch.setattr(host, "use_microsoft_opentelemetry", telemetry)
+    monkeypatch.setenv("APPLICATIONINSIGHTS_CONNECTION_STRING", "InstrumentationKey=synthetic-key")
+    monkeypatch.setenv("APPLICATIONINSIGHTS_AUTH_MODE", auth_mode)
+    credential = MagicMock()
+    host.configure_telemetry(SETTINGS, credential)
+    options = telemetry.call_args.kwargs
+    assert options["enable_a365"] is True
+    assert options["enable_azure_monitor"] is True
+    assert options["azure_monitor_connection_string"] == "InstrumentationKey=synthetic-key"
+    assert options["sampling_ratio"] == 1.0
+    if auth_mode:
+        assert options["azure_monitor_exporter_credential"] is credential
+    else:
+        assert "azure_monitor_exporter_credential" not in options
+
+
+def test_telemetry_resolver_uses_shared_credential_for_agent_app_token(monkeypatch):
+    telemetry = MagicMock()
+    monkeypatch.setattr(host, "use_microsoft_opentelemetry", telemetry)
+    credential = MagicMock()
+    claims = {"appid": SETTINGS.agent365_agent_id, "tid": SETTINGS.agent365_tenant_id, "idtyp": "app"}
+    payload = base64.urlsafe_b64encode(json.dumps(claims).encode()).decode().rstrip("=")
+    credential.get_token.return_value = AccessToken(f"header.{payload}.signature", 9_999_999_999)
+    host.configure_telemetry(SETTINGS, credential)
+    options = telemetry.call_args.kwargs
+    assert options["resource"].attributes["gen_ai.agent.id"] == SETTINGS.agent365_agent_id
+    resolver = options["a365_token_resolver"]
+    assert resolver(SETTINGS.agent365_agent_id, SETTINGS.agent365_tenant_id) == credential.get_token.return_value.token
+    credential.get_token.assert_called_once_with(host.OBSERVABILITY_SCOPE, tenant_id=SETTINGS.agent365_tenant_id)
+    with pytest.raises(ValueError, match="unexpected agent or tenant"):
+        resolver("another-agent", SETTINGS.agent365_tenant_id)
+    credential.get_token.assert_called_once()
+
+
+@pytest.mark.parametrize("overrides", [{"scp": "OtelWrite"}, {"appid": "blueprint"}, {"tid": "another-tenant"}])
+def test_telemetry_resolver_rejects_delegated_or_wrong_identity_tokens(monkeypatch, overrides):
+    telemetry = MagicMock()
+    monkeypatch.setattr(host, "use_microsoft_opentelemetry", telemetry)
+    claims = {"appid": SETTINGS.agent365_agent_id, "tid": SETTINGS.agent365_tenant_id, **overrides}
+    payload = base64.urlsafe_b64encode(json.dumps(claims).encode()).decode().rstrip("=")
+    credential = MagicMock()
+    credential.get_token.return_value = AccessToken(f"header.{payload}.signature", 9_999_999_999)
+    host.configure_telemetry(SETTINGS, credential)
+    with pytest.raises(ValueError, match="app-only token"):
+        telemetry.call_args.kwargs["a365_token_resolver"](SETTINGS.agent365_agent_id, SETTINGS.agent365_tenant_id)
 
 
 def test_invoke_uses_hosted_endpoint_without_interactive_approval(monkeypatch, capsys):
@@ -823,7 +1047,10 @@ def test_real_responses_host_keeps_workiq_context_on_the_toolbox_transport(tmp_p
             assert ready.status_code == 200
             for number in (1, 2):
                 with tracer.start_as_current_span("request"):
-                    headers = {"x-agent-foundry-call-id": f"call-{number}", "x-agent-user-id": f"user-{number}"}
+                    headers = {
+                        "x-agent-foundry-call-id": f"call-{number}",
+                        "x-agent-user-id": f"00000000-0000-0000-0000-{number:012d}",
+                    }
                     TraceContextTextMapPropagator().inject(headers)
                     result = await client.post(
                         "/responses", json={"input": "Design an architecture", "stream": False, "store": False},

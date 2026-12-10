@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass
+from uuid import UUID
 
 
 @dataclass(frozen=True)
@@ -13,6 +14,27 @@ class Settings:
     workiq_connection_name: str = ""
     workiq_toolbox_name: str = ""
     workiq_toolbox_version: str = ""
+    agent365_agent_id: str = ""
+    agent365_tenant_id: str = ""
+
+
+def _get_tenant_id() -> str:
+    invalid_names = []
+    for name in ("AGENT365_TENANT_ID", "FOUNDRY_AGENT_TENANT_ID", "AZURE_TENANT_ID"):
+        value = os.environ.get(name, "").strip()
+        if not value:
+            continue
+        try:
+            return str(UUID(value))
+        except ValueError:
+            invalid_names.append(name)
+    if invalid_names:
+        raise ValueError(
+            "A365 telemetry requires a tenant GUID, not a domain name. "
+            f"Invalid tenant settings: {', '.join(invalid_names)}. "
+            "Set AGENT365_TENANT_ID to the tenant GUID or use the hosted tenant GUID."
+        )
+    return ""
 
 
 def get_settings() -> Settings:
@@ -29,4 +51,9 @@ def get_settings() -> Settings:
         workiq_connection_name=os.environ.get("WORKIQ_CONNECTION_NAME", "").strip(),
         workiq_toolbox_name=os.environ.get("WORKIQ_TOOLBOX_NAME", "").strip(),
         workiq_toolbox_version=os.environ.get("WORKIQ_TOOLBOX_VERSION", "").strip(),
+        agent365_agent_id=(
+            os.environ.get("AGENT365_AGENT_ID", "").strip()
+            or os.environ.get("FOUNDRY_AGENT_ID", "").strip()
+        ),
+        agent365_tenant_id=_get_tenant_id(),
     )

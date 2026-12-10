@@ -52,7 +52,260 @@ connection. The runtime rejects turns missing the platform user ID or call ID.
 It never retries Work IQ as the host or another user. No user token or OAuth
 client secret is packaged, and model response storage remains disabled.
 
+### Microsoft Purview
+
+Purview chat middleware evaluates prepared model requests and responses, including
+tool results on subsequent model calls. It uses the **same credential instance**
+as `FoundryChatClient`, requesting a Microsoft Graph token rather than a Foundry
+token. The authenticated Foundry request supplies the user ID; message-provided
+identity metadata is overwritten. Tenant and application identity are resolved
+from the credential's Graph token. No separate login or secret is introduced.
+
+Configure the required Graph permissions and consent for the identity actually
+represented by that token, along with Purview licensing, billing, and a DLP policy
+scoped to that application. Granting permissions on a blueprint alone does not
+prove the runtime token has them. Permission or billing errors fail closed;
+streamed responses are buffered until evaluation completes. Foundry-managed MCP
+execution remains outside this client-side middleware's execution boundary.
+
+See the [Agent Framework Purview integration guide](https://learn.microsoft.com/agent-framework/integrations/by-component/middleware/purview?pivots=programming-language-python).
+Tenant permissions and policies are administrator-managed; deployment does not
+grant or modify them. Verify a blocked turn with synthetic data after redeploying.
+
+#### Purview permission setup
+
+This hosted sample uses the runtime agent's **application identity** for Graph,
+not the invoking user's delegated Graph token. The signed-in user ID supplied to
+Purview identifies whose content is evaluated; it does not grant the agent access
+to the Purview APIs. Reusing the Foundry credential does not share permissions
+between Foundry and Graph: each service requires its own authorization.
+
+Grant these Microsoft Graph **application permissions** to the runtime agent:
+
+| Permission | Application role ID |
+| --- | --- |
+| `Content.Process.All` | `5ad511bf-571c-4ef6-8c3c-85b94b85df98` |
+| `ContentActivity.Write` | `2932e07a-3c29-44e4-bb36-6d0fc176387f` |
+| `ProtectionScopes.Compute.All` | `e5a76501-dbb0-492c-ab55-5d09e8837263` |
+
+Keep these identity and permission records separate:
+
+- The runtime agent's **application/client ID** identifies the consent recipient.
+  Use the hosted `FOUNDRY_AGENT_ID` or the verified `appId` of the runtime identity
+  in Entra, not the Foundry agent name, blueprint client ID, or SP object ID.
+- The blueprint supplies the registered web redirect URI. Its manifest's
+  `requiredResourceAccess` declares requested permissions; it is not evidence
+  that an administrator granted them.
+- The runtime agent's service principal **object ID** identifies the principal
+  when reading or creating Graph `appRoleAssignments`. Resolve it from the client
+  ID; do not assume those IDs are interchangeable.
+
+Blueprint declarations or consent alone do not prove that these roles are
+effective for a runtime agent. Delegated scope inheritance requires grants and an
+inheritance policy; do not assume it also establishes these application-role
+grants. Direct runtime-agent grants are the verified setup for this sample.
+
+1. Deploy the agent so its runtime identity exists. Record the tenant GUID,
+   runtime agent client ID, and blueprint client ID. After `az login` to that
+   tenant, set the following non-secret values in your shell:
+
+   ```bash
+   export TENANT_ID="<tenant-guid>"
+   export AGENT_CLIENT_ID="<runtime-agent-client-id>"
+   export BLUEPRINT_CLIENT_ID="<blueprint-client-id>"
+   export REDIRECT_URI="<registered-web-redirect-uri>"
+
+   az rest --method GET \
+     --url "https://graph.microsoft.com/v1.0/applications(appId='$BLUEPRINT_CLIENT_ID')?\$select=web" \
+     --query web.redirectUris -o json
+   ```
+
+   Set `REDIRECT_URI` to an exact URI returned by that query, including its path
+   and trailing-slash behavior. Do not invent a callback or use an unregistered
+   URI. A Foundry-provided callback can end in `/consent/done`.
+
+2. Generate **one consent link per permission**. The working role format is
+   `<resource-application-id>/<permission-name>`; Microsoft Graph's application
+   ID is `00000003-0000-0000-c000-000000000000`. This is the resource application
+   ID, not your tenant's Graph service principal object ID.
+
+   ```bash
+   python - <<'PY'
+   import os
+   from urllib.parse import urlencode
+   from uuid import uuid4
+
+   graph_app_id = "00000003-0000-0000-c000-000000000000"
+   for permission in (
+       "Content.Process.All", "ContentActivity.Write", "ProtectionScopes.Compute.All",
+   ):
+       query = urlencode({
+           "client_id": os.environ["AGENT_CLIENT_ID"],
+           "role": f"{graph_app_id}/{permission}",
+           "redirect_uri": os.environ["REDIRECT_URI"],
+           "state": str(uuid4()),
+       })
+       print(f"{permission}: https://login.microsoftonline.com/"
+             f"{os.environ['TENANT_ID']}/v2.0/adminconsent?{query}")
+   PY
+   ```
+
+   Bare names such as `role=Content.Process.All` failed with `AADSTS82011` in the
+   verified tenant, even though documentation examples use bare names. A request
+   containing repeated Graph-URI-qualified roles also failed with `AADSTS500011`
+   and a comma-combined resource name. Separate GUID-prefixed requests succeeded;
+   use that format rather than combining the three roles into one request.
+
+3. Open and approve each link as a **Global Administrator or Privileged Role
+   Administrator** in the target tenant. Review the recipient and requested role.
+   Opening the consent page is not approval. A redirect is not sufficient proof
+   either: verify the resulting grants below. For an application-integrated
+   consent flow, the callback handler must bind and validate `state` against the
+   initiating session; the generated value alone does not provide that check.
+
+4. Verify the runtime agent's actual app-role assignments using read-only Graph
+   queries. Resolve both service principal object IDs instead of relying on
+   display names:
+
+   ```bash
+   AGENT_SP_ID=$(az ad sp show --id "$AGENT_CLIENT_ID" --query id -o tsv)
+   GRAPH_SP_ID=$(az ad sp show --id 00000003-0000-0000-c000-000000000000 --query id -o tsv)
+   az rest --method GET \
+     --url "https://graph.microsoft.com/v1.0/servicePrincipals/$AGENT_SP_ID/appRoleAssignments" \
+     --query "value[?resourceId=='$GRAPH_SP_ID'].appRoleId" -o json
+   ```
+
+   The output must include all three role IDs from the table. An administrator
+   can also inspect the runtime identity's granted permissions in Entra. In the
+   verified setup, all three grants appeared on the runtime agent, and a subsequent
+   hosted invocation succeeded. No permission-granting code or new secret was
+   needed in the application.
+
+5. Retry an invocation. A token issued before consent does not acquire new roles
+   in place. If the hosted process still uses a cached Graph token, allow token
+   renewal or restart the hosted runtime through supported Foundry controls.
+   Restarting only the local invoking CLI does not refresh the hosted credential.
+   Consent changes alone do not require a source redeployment. Finally, test a
+   synthetic policy-matching prompt: a successful ordinary invocation verifies
+   the request path, not that a DLP blocking rule is configured correctly.
+
+For `PurviewAuthenticationError` with HTTP 403 and `InsufficientGraphPermissions`,
+check that the diagnostic `appId` is the intended runtime identity, all three
+roles are granted to that identity on Microsoft Graph, and a fresh Graph token
+is in use. Do not log full tokens or disable fail-closed behavior to bypass the
+error. Licensing, billing, and an applicable Purview DLP policy are separate
+prerequisites; granting API permissions does not configure them. Work IQ delegated
+consent and A365 observability consent are also separate from these Purview grants.
+
+See [Grant Microsoft Graph application permissions to an agent identity](https://learn.microsoft.com/entra/agent-id/grant-application-permissions-agent-identity)
+for the consent flow and the alternative administrator-managed direct
+`appRoleAssignments` API. Do not grant directory-management permissions to the
+runtime agent merely to let it grant its own Purview permissions.
+
 ## Prerequisites and connections
+
+### Application-owned Agent 365 observability
+
+[`app/host.py`](app/host.py) explicitly calls `use_microsoft_opentelemetry()`
+before importing Agent Framework hosting and creating the agent. The application
+enables the A365 exporter and S2S endpoint, supplies its token resolver, and disables
+the server's automatic initializer with `configure_observability=None`. This does
+not depend on the host's `FOUNDRY_AGENT365_TRACING_ENABLED` switch.
+
+Disabling that initializer does not disable host request spans, but the application
+must configure export destinations itself. The application preserves Application
+Insights export when the platform supplies `APPLICATIONINSIGHTS_CONNECTION_STRING`,
+including credential-based export for `APPLICATIONINSIGHTS_AUTH_MODE=entra`,
+alongside A365 and distro-supported OTLP export. It configures console logging and
+requests full trace sampling (explicit OpenTelemetry sampler environment settings
+can override this). Prompt and tool payload capture remains disabled.
+
+`trace_managed_mcp` is enabled on the chat client to report Foundry-managed,
+server-side MCP calls. Local auto-instrumentation cannot measure those remote
+executions; these spans report completed calls, not actual execution durations.
+Purview policy middleware is enabled alongside tracing. Its Graph permissions
+and tenant DLP policy are configured separately as described above.
+
+The hosted runtime defaults to the platform's `FOUNDRY_AGENT_ID` and
+`FOUNDRY_AGENT_TENANT_ID`; the tenant can also fall back to `AZURE_TENANT_ID`.
+No duplicate telemetry IDs are required when the platform supplies these values.
+For local development or an explicit override, set `AGENT365_AGENT_ID` to the
+registered agent instance's application/client ID (not the blueprint ID or service
+principal object ID) and `AGENT365_TENANT_ID` to its tenant GUID, not a domain name.
+Tenant retrieval selects the first valid GUID from `AGENT365_TENANT_ID`,
+`FOUNDRY_AGENT_TENANT_ID`, then `AZURE_TENANT_ID`, normalizing its representation.
+Domain values are skipped when a GUID fallback exists; if tenant values are set
+but none is a valid GUID, configuration fails with an actionable error.
+Valid overrides take precedence over hosted defaults. Deployment accepts missing IDs and includes only
+nonempty overrides; it never sets the reserved platform identity variables.
+Redeploy after changing configuration or retrieval logic; existing hosted versions
+retain their deployed code and settings.
+The resolved agent ID is also used as the Agent Framework agent ID and telemetry
+resource attribute. Prompt and response content recording remains disabled.
+
+The resolver reuses the same `DefaultAzureCredential` instance as Foundry and
+Purview, requesting `api://9b975845-388f-4429-889e-eab1ef63949c/.default`. It
+rejects delegated tokens and tokens whose application or tenant differs from the
+configured identity. It does not exchange a blueprint token for an agent token:
+the runtime credential must already represent that registered agent instance.
+A local `az login` user token is not suitable for this S2S exporter. Registration,
+identity credential provisioning, and live export verification remain deployment
+prerequisites; setting these IDs does not provision or impersonate an identity.
+
+#### A365 telemetry permission
+
+The verified runtime also has the **application permission**
+`Agent365.Observability.OtelWrite` on the A365 observability resource. This is
+separate from Microsoft Graph and the three Purview permissions above:
+
+| Setting | Value |
+| --- | --- |
+| Resource application ID | `9b975845-388f-4429-889e-eab1ef63949c` |
+| Application permission | `Agent365.Observability.OtelWrite` |
+| Application role ID | `8f71190c-00c8-461d-a63b-f74abde9ba52` |
+| Exporter's token scope | `api://9b975845-388f-4429-889e-eab1ef63949c/.default` |
+
+Registration may already provision the required telemetry access; check the
+existing grants before requesting additional consent. If explicitly granting
+this role for your registration, use the same runtime agent client ID and
+registered blueprint callback as in [Purview permission setup](#purview-permission-setup).
+With `TENANT_ID`, `AGENT_CLIENT_ID`, and `REDIRECT_URI` exported from that setup,
+generate a separate administrator-consent link:
+
+```bash
+python - <<'PY'
+import os
+from urllib.parse import urlencode
+from uuid import uuid4
+
+query = urlencode({
+    "client_id": os.environ["AGENT_CLIENT_ID"],
+    "role": "9b975845-388f-4429-889e-eab1ef63949c/Agent365.Observability.OtelWrite",
+    "redirect_uri": os.environ["REDIRECT_URI"],
+    "state": str(uuid4()),
+})
+print(f"https://login.microsoftonline.com/"
+      f"{os.environ['TENANT_ID']}/v2.0/adminconsent?{query}")
+PY
+```
+
+The same administrator approval and callback-state precautions apply. Do not
+prefix this role with Microsoft Graph's application ID or add it to the Graph
+permission list. After approval, verify the assignment on the runtime identity:
+
+```bash
+OBSERVABILITY_SP_ID=$(az ad sp show --id 9b975845-388f-4429-889e-eab1ef63949c --query id -o tsv)
+az rest --method GET \
+  --url "https://graph.microsoft.com/v1.0/servicePrincipals(appId='$AGENT_CLIENT_ID')/appRoleAssignments" \
+  --query "value[?resourceId=='$OBSERVABILITY_SP_ID'].appRoleId" -o json
+```
+
+The output should include `8f71190c-00c8-461d-a63b-f74abde9ba52`. This verifies the
+directory grant, not live delivery: the exporter still needs a fresh app-only
+token for the runtime agent and a successful telemetry export. Do not grant the
+role to the blueprint and assume it authorizes the exporting runtime identity.
+
+See [Microsoft OpenTelemetry for Agent 365](https://learn.microsoft.com/microsoft-agent-365/developer/microsoft-opentelemetry?tabs=python).
 
 - Python 3.10+ locally; the managed source deployment uses `python_3_14`.
 - A Foundry project and a model deployment supporting MCP. Use the actual
@@ -139,8 +392,9 @@ troubleshooting; the temporary local ZIP is always removed.
 `--enable-agent-blueprint` additionally opts in to the endpoint authorization
 change described below.
 
-The runtime receives only non-secret endpoint/model values and
-`WORKIQ_TOOLBOX_NAME` and `WORKIQ_TOOLBOX_VERSION`. A bare local Responses
+The runtime receives only non-secret endpoint/model values,
+`WORKIQ_TOOLBOX_NAME`, `WORKIQ_TOOLBOX_VERSION`, `AGENT365_AGENT_ID`, and
+`AGENT365_TENANT_ID`. A bare local Responses
 request does not have Foundry's signed-in caller context; use a deployed
 endpoint to exercise Work IQ. Model selection
 prefers `FOUNDRY_MODEL_DEPLOYMENT`, then `AZURE_AI_MODEL_DEPLOYMENT_NAME`, then
