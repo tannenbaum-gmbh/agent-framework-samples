@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 import runpy
+import time
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -15,6 +16,7 @@ import pytest
 from requests import Response, Session
 from agent_framework import ChatContext, ChatResponse
 from agent_framework_foundry_hosting import ResponsesHostServer, _toolbox
+from azure.ai.projects import AIProjectClient
 from azure.ai.projects.models import AgentEndpointConfig
 from azure.core.credentials import AccessToken
 from openai import AsyncOpenAI
@@ -331,6 +333,131 @@ def test_redeploy_preserves_published_protocols_and_authorization(monkeypatch):
     assert endpoint["authorization_schemes"] == [{"type": "BotServiceTenant"}]
 
 
+def test_deploy_adds_blueprint_and_retains_existing_schemes(monkeypatch):
+    project, _ = clients(monkeypatch, deploy, ["deploy", "--enable-agent-blueprint"])
+    existing = AgentEndpointConfig({
+        "protocol_configuration": {"activity": {}},
+        "authorization_schemes": [
+            {"type": "Entra"}, {"type": "BotServiceTenant", "tenant_id": "tenant"},
+        ],
+    })
+    added = {
+        "type": "AgentBlueprint", "isolation_key_source": {"kind": "Entra"},
+        "token_validation_rules": {"allowed_clients": [deploy.AZURE_CLI_CLIENT_ID]},
+    }
+    project.agents.get.side_effect = [
+        SimpleNamespace(agent_endpoint=existing),
+        SimpleNamespace(agent_endpoint=AgentEndpointConfig({
+            "authorization_schemes": existing.as_dict()["authorization_schemes"] + [added],
+        })),
+    ]
+    deploy.main()
+    endpoint = project.agents.update_details.call_args.kwargs["agent_endpoint"].as_dict()
+    assert endpoint["authorization_schemes"] == existing.as_dict()["authorization_schemes"] + [added]
+    assert endpoint["protocol_configuration"] == {"activity": {}, "responses": {}}
+    assert project.agents.get.call_count == 2
+
+
+def test_enabling_blueprint_retains_implicit_default_rbac():
+    schemes = deploy.enable_blueprint_scheme(None)
+    assert [scheme.as_dict() for scheme in schemes] == [
+        {"type": "AzureRbac", "isolation_key_source": {"kind": "Entra"}},
+        {"type": "AgentBlueprint", "isolation_key_source": {"kind": "Entra"},
+         "token_validation_rules": {"allowed_clients": [deploy.AZURE_CLI_CLIENT_ID]}},
+    ]
+
+
+def test_sdk_serializes_blueprint_scheme_in_endpoint_update():
+    session = MagicMock(spec=Session)
+    result = Response()
+    result.status_code = 200
+    result.headers["Content-Type"] = "application/json"
+    result._content = b'{"name":"custom-hosted"}'
+    result._content_consumed = True
+    result.raw = MagicMock()
+    session.request.return_value = result
+    credential = MagicMock(spec=deploy.TokenCredential)
+    credential.get_token.return_value = AccessToken("offline-foundry-token", 9_999_999_999)
+    with AIProjectClient(
+        endpoint=SETTINGS.project_endpoint, credential=credential,
+        transport=deploy.RequestsTransport(session=session),
+    ) as project:
+        project.agents.update_details(
+            agent_name="custom-hosted",
+            agent_endpoint=AgentEndpointConfig(authorization_schemes=deploy.enable_blueprint_scheme(None)),
+        )
+    args, kwargs = session.request.call_args
+    assert args[0] == "PATCH"
+    assert args[1].startswith(f"{SETTINGS.project_endpoint}/agents/custom-hosted?")
+    assert json.loads(kwargs["data"])["agent_endpoint"]["authorization_schemes"] == [
+        {"type": "AzureRbac", "isolation_key_source": {"kind": "Entra"}},
+        {"type": "AgentBlueprint", "isolation_key_source": {"kind": "Entra"},
+         "token_validation_rules": {"allowed_clients": [deploy.AZURE_CLI_CLIENT_ID]}},
+    ]
+
+
+def test_enabling_blueprint_preserves_existing_validation_rules():
+    rules = {"allowed_clients": [deploy.AZURE_CLI_CLIENT_ID, "another-client"],
+             "required_scopes": ["custom_scope"], "allowed_principals": ["user"]}
+    endpoint = AgentEndpointConfig({"authorization_schemes": [
+        {"type": "AgentBlueprint", "isolation_key_source": {"kind": "Entra"}, "token_validation_rules": rules}
+    ]})
+    assert [scheme.as_dict() for scheme in deploy.enable_blueprint_scheme(endpoint)] == (
+        endpoint.as_dict()["authorization_schemes"]
+    )
+
+
+def test_enabling_blueprint_does_not_narrow_unrestricted_existing_scheme():
+    endpoint = AgentEndpointConfig({"authorization_schemes": [{"type": "AgentBlueprint"}]})
+    assert [scheme.as_dict() for scheme in deploy.enable_blueprint_scheme(endpoint)] == [
+        {"type": "AgentBlueprint"},
+    ]
+
+
+@pytest.mark.parametrize("blueprint", [
+    {"type": "AgentBlueprint", "token_validation_rules": {"allowed_clients": []}},
+    {"type": "AgentBlueprint", "token_validation_rules": {"allowed_clients": ["other"]}},
+    {"type": "AgentBlueprint", "isolation_key_source": {"kind": "Header"}},
+])
+def test_deploy_refuses_to_change_restrictive_blueprint_rules(monkeypatch, blueprint):
+    project, _ = clients(monkeypatch, deploy, ["deploy", "--enable-agent-blueprint"])
+    project.agents.get.return_value = SimpleNamespace(
+        agent_endpoint=AgentEndpointConfig({"authorization_schemes": [blueprint]})
+    )
+    with pytest.raises(RuntimeError, match="will not alter existing rules"):
+        deploy.main()
+    project.agents.update_details.assert_not_called()
+
+
+def test_deploy_checks_new_blueprint_restrictions_after_update(monkeypatch):
+    project, _ = clients(monkeypatch, deploy, ["deploy", "--enable-agent-blueprint"])
+    project.agents.get.side_effect = [
+        SimpleNamespace(agent_endpoint=None),
+        SimpleNamespace(agent_endpoint=AgentEndpointConfig({
+            "authorization_schemes": [{"type": "AgentBlueprint"}],
+        })),
+    ]
+    with pytest.raises(RuntimeError, match="did not retain an expected authorization scheme or rule"):
+        deploy.main()
+
+
+def test_deploy_detects_loss_of_existing_authorization_scheme(monkeypatch):
+    project, _ = clients(monkeypatch, deploy, ["deploy", "--enable-agent-blueprint"])
+    project.agents.get.side_effect = [
+        SimpleNamespace(agent_endpoint=AgentEndpointConfig({
+            "authorization_schemes": [{"type": "BotServiceTenant", "tenant_id": "tenant"}],
+        })),
+        SimpleNamespace(agent_endpoint=AgentEndpointConfig({
+            "authorization_schemes": [{
+                "type": "AgentBlueprint", "isolation_key_source": {"kind": "Entra"},
+                "token_validation_rules": {"allowed_clients": [deploy.AZURE_CLI_CLIENT_ID]},
+            }],
+        })),
+    ]
+    with pytest.raises(RuntimeError, match="did not retain an expected authorization scheme or rule"):
+        deploy.main()
+
+
 def test_provisioning_wait_and_timeout(monkeypatch):
     project = MagicMock()
     project.agents.get_version.side_effect = [{"status": "creating"}, {"status": "active"}]
@@ -371,6 +498,165 @@ def test_invoke_uses_hosted_endpoint_without_interactive_approval(monkeypatch, c
     client.responses.create.assert_called_once_with(input="Create a new file", store=True)
     read_input.assert_not_called()
     assert "Architecture" in capsys.readouterr().out
+
+
+def test_invoke_uses_delegated_blueprint_token_for_named_endpoint(monkeypatch, capsys):
+    scope = "api://blueprint-id/access_agent"
+    project, client = clients(monkeypatch, invoke, [
+        "invoke", "--auth", "agent-blueprint", "--name", "custom-hosted", "--tenant-id", "tenant", "Question",
+    ])
+    project.agents.get.return_value = SimpleNamespace(blueprint={"client_id": "blueprint-id"})
+    credential = MagicMock()
+    cli_command = MagicMock(return_value=SimpleNamespace(
+        returncode=0, stdout=json.dumps({"accessToken": "blueprint-token", "expires_on": 9_999_999_999}),
+        stderr="",
+    ))
+    monkeypatch.setattr(invoke.subprocess, "run", cli_command)
+    cli = MagicMock(return_value=credential)
+    monkeypatch.setattr(invoke, "AzureCliCredential", cli)
+
+    invoke.main()
+
+    cli.assert_called_once_with(tenant_id="tenant")
+    invoke.DefaultAzureCredential.assert_not_called()
+    project.agents.get.assert_called_once_with(agent_name="custom-hosted")
+    assert project.get_openai_client.call_args.kwargs["agent_name"] == "custom-hosted"
+    token_provider = project.get_openai_client.call_args.kwargs["api_key"]
+    assert token_provider() == "blueprint-token"
+    assert token_provider() == "blueprint-token"
+    assert cli_command.call_count == 1
+    assert cli_command.call_args.args[0] == [
+        "az", "account", "get-access-token", "--scope", scope, "--output", "json", "--tenant", "tenant",
+    ]
+    client.responses.create.assert_called_once_with(input="Question", store=True)
+    credential.__exit__.assert_called_once()
+    assert "Architecture" in capsys.readouterr().out
+
+
+def test_blueprint_invoke_sends_token_to_hosted_responses_endpoint(monkeypatch, capsys):
+    tenant = "00000000-0000-0000-0000-000000000001"
+    credential = invoke.AzureCliCredential(tenant_id=tenant)
+    cli_command = MagicMock(return_value=SimpleNamespace(
+        returncode=0, stdout=json.dumps({"accessToken": "blueprint-token", "expires_on": 9_999_999_999}),
+        stderr="",
+    ))
+    monkeypatch.setattr(invoke.subprocess, "run", cli_command)
+    requests = []
+
+    def transport(request):
+        requests.append(request)
+        return httpx2.Response(200, json={
+            "id": "resp_test", "object": "response", "created_at": 0, "status": "completed",
+            "model": "hosted", "output": [{
+                "id": "msg_test", "type": "message", "role": "assistant", "status": "completed",
+                "content": [{"type": "output_text", "text": "Architecture", "annotations": []}],
+            }],
+        })
+
+    project = AIProjectClient(endpoint=SETTINGS.project_endpoint, credential=credential)
+    get_openai_client = project.get_openai_client
+    project.get_openai_client = lambda **kwargs: get_openai_client(
+        http_client=httpx2.Client(transport=httpx2.MockTransport(transport)), **kwargs,
+    )
+    monkeypatch.setattr(invoke, "AIProjectClient", lambda **kwargs: project)
+    monkeypatch.setattr(invoke, "AzureCliCredential", lambda **kwargs: credential)
+    monkeypatch.setattr(invoke, "get_settings", lambda: SETTINGS)
+    monkeypatch.setattr("sys.argv", [
+        "invoke", "--auth", "agent-blueprint", "--name", "custom-hosted",
+        "--tenant-id", tenant, "--blueprint-resource", "api://blueprint", "Question",
+    ])
+
+    invoke.main()
+
+    assert len(requests) == 1
+    assert requests[0].url.path == "/api/projects/demo/agents/custom-hosted/endpoint/protocols/openai/responses"
+    assert requests[0].headers["authorization"] == "Bearer blueprint-token"
+    assert cli_command.call_args.args[0] == [
+        "az", "account", "get-access-token", "--scope", "api://blueprint/access_agent",
+        "--output", "json", "--tenant", tenant,
+    ]
+    assert json.loads(requests[0].content)["input"] == "Question"
+    assert "Architecture" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("argv", [
+    ["invoke", "--auth", "agent-blueprint", "--blueprint-resource", " "],
+    ["invoke", "--auth", "agent-blueprint", "--blueprint-resource", "api://blueprint/.default"],
+    ["invoke", "--auth", "agent-blueprint", "--blueprint-resource", "api://blueprint/.default "],
+    ["invoke", "--auth", "agent-blueprint", "--blueprint-scope", "api://blueprint/.default"],
+    ["invoke", "--auth", "agent-blueprint", "--blueprint-scope", " "],
+    ["invoke", "--auth", "agent-blueprint", "--tenant-id", " "],
+    ["invoke", "--blueprint-resource", "api://blueprint"],
+    ["invoke", "--blueprint-scope", "api://blueprint/access_agent"],
+])
+def test_invoke_rejects_incomplete_or_unused_blueprint_options(monkeypatch, capsys, argv):
+    clients(monkeypatch, invoke, argv)
+    with pytest.raises(SystemExit) as exc:
+        invoke.main()
+    assert exc.value.code == 2
+    assert "agent-blueprint" in capsys.readouterr().err
+    invoke.DefaultAzureCredential.assert_not_called()
+
+
+def test_invoke_accepts_custom_delegated_scope_without_management_lookup(monkeypatch):
+    project, _ = clients(monkeypatch, invoke, [
+        "invoke", "--auth", "agent-blueprint", "--blueprint-scope", "https://example.test/Custom.Permission",
+    ])
+    monkeypatch.setattr(invoke, "AzureCliCredential", MagicMock())
+    cli_command = MagicMock(return_value=SimpleNamespace(
+        returncode=0, stdout=json.dumps({"accessToken": "blueprint-token", "expires_on": 9_999_999_999}),
+        stderr="",
+    ))
+    monkeypatch.setattr(invoke.subprocess, "run", cli_command)
+    invoke.main()
+    project.agents.get.assert_not_called()
+    assert project.get_openai_client.call_args.kwargs["api_key"]() == "blueprint-token"
+    assert cli_command.call_args.args[0][4] == "https://example.test/Custom.Permission"
+
+
+@pytest.mark.parametrize(("result", "message"), [
+    (SimpleNamespace(returncode=1, stdout="", stderr="Consent required"), "Consent required"),
+    (SimpleNamespace(returncode=0, stdout="not json", stderr=""), "invalid token response"),
+    (SimpleNamespace(returncode=0, stdout='{"accessToken":"x","expires_on":1}', stderr=""),
+     "invalid token response"),
+])
+def test_blueprint_token_errors_are_reported(monkeypatch, result, message):
+    monkeypatch.setattr(invoke.subprocess, "run", MagicMock(return_value=result))
+    with pytest.raises(RuntimeError, match=message):
+        invoke.AzureCliDelegatedCredential(None).get_token("api://blueprint/access_agent")
+
+
+def test_blueprint_token_provider_refreshes_expiring_token(monkeypatch):
+    now = int(time.time())
+    cli_command = MagicMock(side_effect=[
+        SimpleNamespace(returncode=0, stdout=json.dumps({"accessToken": "first", "expires_on": now + 60}), stderr=""),
+        SimpleNamespace(returncode=0, stdout=json.dumps({"accessToken": "second", "expires_on": now + 3600}), stderr=""),
+    ])
+    monkeypatch.setattr(invoke.subprocess, "run", cli_command)
+    provider = invoke.get_bearer_token_provider(
+        invoke.AzureCliDelegatedCredential(None), "api://blueprint/access_agent",
+    )
+    assert provider() == "first"
+    assert provider() == "second"
+    assert cli_command.call_count == 2
+
+
+def test_invoke_reports_missing_blueprint_metadata(monkeypatch):
+    project, _ = clients(monkeypatch, invoke, ["invoke", "--auth", "agent-blueprint"])
+    project.agents.get.return_value = SimpleNamespace(blueprint=None)
+    monkeypatch.setattr(invoke, "AzureCliCredential", MagicMock())
+    with pytest.raises(RuntimeError, match="Foundry did not return blueprint.client_id"):
+        invoke.main()
+    project.get_openai_client.assert_not_called()
+
+
+def test_invoke_surfaces_blueprint_management_lookup_failure(monkeypatch):
+    project, _ = clients(monkeypatch, invoke, ["invoke", "--auth", "agent-blueprint"])
+    project.agents.get.side_effect = RuntimeError("Management access denied")
+    monkeypatch.setattr(invoke, "AzureCliCredential", MagicMock())
+    with pytest.raises(RuntimeError, match="Management access denied"):
+        invoke.main()
+    project.get_openai_client.assert_not_called()
 
 
 @pytest.mark.parametrize("status", ["failed", "incomplete"])
