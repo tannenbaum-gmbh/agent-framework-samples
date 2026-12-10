@@ -2,10 +2,16 @@
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
+from copy import copy
+from uuid import UUID
 
-from agent_framework import Agent, ChatContext, ChatResponse, ChatResponseUpdate, chat_middleware
+from agent_framework import (
+    Agent, ChatContext, ChatResponse, ChatResponseUpdate, MiddlewareTermination,
+    ResponseStream, chat_middleware,
+)
 from agent_framework.foundry import FoundryChatClient
+from agent_framework.microsoft import PurviewChatPolicyMiddleware
 from agent_framework_foundry_hosting import FoundryToolbox
 from azure.ai.agentserver.core import get_request_context
 from azure.ai.projects.models import MCPTool
@@ -138,6 +144,32 @@ async def trace_managed_mcp(context: ChatContext, call_next: Callable[[], Awaita
             record(item)
 
 
+class HostedPurviewMiddleware(PurviewChatPolicyMiddleware):
+    async def process(self, context: ChatContext, call_next: Callable[[], Awaitable[None]]) -> None:
+        user_id = str(UUID(get_request_context().user_id))
+        messages = []
+        for original in context.messages:
+            message = copy(original)
+            message.author_name = user_id
+            message.additional_properties = {
+                **(original.additional_properties or {}), "user_id": user_id,
+            }
+            messages.append(message)
+        context.messages = messages
+        try:
+            await super().process(context, call_next)
+        except MiddlewareTermination:
+            if context.stream and isinstance(context.result, ChatResponse):
+                response = context.result
+
+                async def updates() -> AsyncIterator[ChatResponseUpdate]:
+                    for update in response.to_updates():
+                        yield update
+
+                context.result = ResponseStream(updates(), finalizer=lambda _: response)
+            raise
+
+
 def create_agent(settings: Settings, credential: TokenCredential) -> Agent:
     request = get_request_context()
     if not request.call_id or not request.call_id.strip() or not request.user_id or not request.user_id.strip():
@@ -148,8 +180,19 @@ def create_agent(settings: Settings, credential: TokenCredential) -> Agent:
             model=settings.model_deployment,
             credential=credential,
             default_headers=request.platform_headers(),
-            middleware=[trace_managed_mcp],
+            middleware=[
+                trace_managed_mcp,
+                HostedPurviewMiddleware(
+                    credential=credential,
+                    settings={
+                        "app_name": DISPLAY_NAME,
+                        "ignore_exceptions": False,
+                        "ignore_payment_required": False,
+                    },
+                ),
+            ],
         ),
+        id=settings.agent365_agent_id or None,
         name=AGENT_NAME,
         instructions=INSTRUCTIONS,
         tools=create_tools(settings, credential),

@@ -180,6 +180,12 @@ def main() -> None:
                         "AZURE_AI_MODEL_DEPLOYMENT_NAME": settings.model_deployment,
                         "WORKIQ_TOOLBOX_NAME": toolbox.name,
                         "WORKIQ_TOOLBOX_VERSION": toolbox.version,
+                        **{
+                            key: value for key, value in {
+                                "AGENT365_AGENT_ID": settings.agent365_agent_id,
+                                "AGENT365_TENANT_ID": settings.agent365_tenant_id,
+                            }.items() if value
+                        },
                     },
                 ),
                 code=code,
