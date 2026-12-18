@@ -1,0 +1,182 @@
+BOUNDARIES: INSIDE A HOSTED AGENT
+Original screenplay and locally synthesized narration
+
+00:00:00.000 | One request. Whose authority?
+Imagine asking an architect agent to find an internal design document.
+One friendly question launches several identity checks. The surprising part? They do not all use your identity.
+Let's follow the request, and watch what changes each time it crosses a boundary.
+Source: Sample: microsoft-enterprise-architect-hosted
+
+00:00:14.278 | The door is not the destination.
+Foundry first asks whether you may call the agent. The sandbox then runs code as an agent instance.
+Further along, Work IQ checks user access to information.
+Being allowed through the first door does not unlock the last one.
+Source: Microsoft Learn: agent identity; hosted agents
+
+00:00:27.006 | Same address. Two different gates.
+Both endpoint schemes authenticate with Microsoft Entra. The choice is not Entra versus some other identity provider.
+What changes is the token's target resource, and the rule that authorizes the caller.
+We'll test each gate separately.
+Source: Microsoft Learn: agent endpoint authorization
+
+00:00:39.955 | A token for Foundry.
+Start with Azure role based access.
+A delegated client requests a Foundry token. Its calling application needs the delegated permission and appropriate consent.
+Consent enables token acquisition. It does not assign an Azure role.
+Source: Microsoft Learn: configure endpoint authorization
+
+00:00:52.914 | Identity is not permission.
+The endpoint checks the token audience, then the represented principal's interaction permission.
+Foundry Agent Consumer is the least privilege built in role for this interaction, at agent or project scope.
+A valid token without that permission still stops here.
+Source: Microsoft Learn: configure endpoint authorization
+
+00:01:07.063 | Change the token. Keep the endpoint.
+Now switch to Agent Blueprint, currently preview.
+The separate calling application requests the blueprint's exposed permission, normally access agent. Preauthorization or consent must allow it.
+The target is the blueprint resource, not the shared Foundry resource.
+Source: Microsoft Learn: configure endpoint authorization
+
+00:01:21.692 | Rules, not an interaction role.
+This gate applies blueprint token validation rules. Our example explicitly allows the calling client.
+No Foundry interaction role is required at this direct endpoint boundary.
+That does not make the entire application role free. Management and toolbox requirements remain separate.
+Source: Microsoft Learn: endpoint authorization; toolbox authentication
+
+00:01:37.934 | Denied before arrival.
+Remove delegated consent, and the first failure happens at Entra. There is no bearer token to deliver.
+An endpoint allowlist cannot repair this.
+Allowlisting a client and consenting to a delegated permission are separate decisions.
+Source: Microsoft Learn: configure endpoint authorization
+
+00:01:50.469 | Right person. Wrong destination.
+Restore consent, but request a token for the other resource. The gateway rejects the audience.
+Adding Azure roles cannot change what that token targets.
+With the audience corrected, a missing interaction role or rejected blueprint client can still block authorization.
+Source: Microsoft Learn: configure endpoint authorization
+
+00:02:04.747 | The bearer stays outside.
+After admission, the caller's original bearer does not automatically enter the hosted container.
+Watch it stop at the gateway while the request continues.
+This is a credential boundary, not a failed invocation.
+Source: Microsoft Learn: hosted-agent runtime contract
+
+00:02:15.962 | Context crosses. Credentials do not.
+With container protocol two, Foundry supplies a resolved user identifier and an opaque call identifier.
+Neither is a bearer token.
+Forward the current call identifier unchanged. Never invent one, hard code one, or reuse another user's context.
+Source: Microsoft Learn: hosted-agent runtime contract
+
+00:02:30.784 | A workload is not a person.
+A workload can also invoke an authorized endpoint.
+Blueprint application access requires an explicit matching client allowlist. But its application token supplies no signed in user.
+Our sample's user dependent Work IQ turn can still fail after endpoint admission succeeds.
+Source: Microsoft Learn: endpoint authorization; sample agent.py
+
+00:02:46.298 | The agent gets its own credential.
+So how does sandbox code authenticate? Azure Identity talks to the platform injected identity endpoint outside the sandbox.
+Despite the managed identity credential name, this is not access to the project managed identity.
+No general blueprint secret lives inside the container.
+Source: Microsoft Learn: hosted-agent token service
+
+00:03:01.379 | One instance. Different destinations.
+The token service issues resource specific, application only tokens as the permitted agent instance.
+A Foundry token, an Azure Resource Manager token, and an Observability token are not interchangeable.
+Trying an unrelated client identity is rejected, rather than silently borrowing another credential.
+Source: Microsoft Learn: hosted-agent token service
+
+00:03:18.471 | Do not mix the identifiers.
+Record the identifiers separately.
+The stable Foundry agent identifier names the agent. The blueprint client identifier describes its blueprint.
+Runtime instance client identity matters for tokens and telemetry, while the service principal object identifier is used in role assignments.
+Source: Microsoft Learn: agent identity; token service
+
+00:03:33.902 | Same protocol. Different plumbing.
+An MCP tool name does not tell you who runs it or whose credentials apply.
+For public Microsoft Learn, the model side executes the call. No private Work IQ credential belongs on that route.
+A local completion event is not a remote execution timer.
+Source: Sample agent.py; Microsoft Learn: toolbox integration
+
+00:03:48.189 | Let the connection resolve user access.
+For the hosted toolbox, the agent supplies its Foundry credential plus current call context.
+The project connection governs downstream user authorization, including sign in and refresh where applicable.
+A connection identifier alone is not proof this caller may access the data.
+Source: Microsoft Learn: toolbox authentication; hosted integration
+
+00:04:03.094 | Direct means you own the lifecycle.
+The separate Container Apps sample owns its direct MCP client and child agent delegation.
+Its launcher manages the credential lifecycle and token cache.
+That architecture is not evidence that the general Foundry sandbox automatically receives downstream user tokens.
+Source: Sample: agent365-enterprise-architect-workiq
+
+00:04:19.245 | A separate session. Or delegated authority.
+OAuth uses a separate provider session authorized by the user.
+The preview agent on behalf of connection instead requires an Agent Blueprint authorized request, explicit downstream scopes, and consent.
+Azure role based endpoint access does not support that agent delegation route.
+Source: Microsoft Learn: configure user delegation
+
+00:04:34.778 | Fail closed. Never guess the user.
+Remove the resolved user or current call identifier, and this sample stops.
+Restore both but remove downstream consent, and tool authorization still fails.
+Do not retry as the operator or another user. Source access and tenant policy remain the final checks.
+Source: Sample agent.py; Microsoft Learn: user delegation
+
+00:04:49.757 | Exported is not the same as visible.
+Telemetry is another independent authorization path.
+The exporting runtime instance uses an application only Observability token and the server to server endpoint.
+The token identity, tenant, route, and recorded agent identity must agree. The blueprint is not a substitute exporter identity.
+Source: Microsoft Learn: observability authentication setup
+
+00:05:06.230 | This Foundry path needs the grant.
+For this Foundry deployment, explicitly grant the Observability write role to the runtime agent service principal.
+Missing permission was observed to reject ingestion.
+General Agent 365 guidance describes a registered instance exception; do not assume it applies to this Foundry setup.
+Source: Microsoft Learn: grant Agent 365 permissions; user observation
+
+00:05:21.920 | Build a run. Not a pile of events.
+A visible run needs an invocation root with properly related model and tool spans.
+Add asynchronous output spans where required, and preserve conversation, trace, and parent context.
+Without the root, child spans may reach hunting while Activity stays empty.
+Source: Microsoft Learn: attribute reference; observability troubleshooting
+
+00:05:36.696 | Read the result. Not just the status.
+An HTTP success code can still hide a per span rejection, including tenant licensing problems.
+Check activation, qualifying licensing, consent, accepted ingestion, and actual Activity.
+Also reconcile payload privacy with required attributes. Metadata only export is not proven fully conformant.
+Source: Microsoft Learn: troubleshooting; attribute reference
+
+00:05:54.572 | Configure in order. Verify at each boundary.
+Deploy, identify the principals, then configure the endpoint and calling client.
+Preserve existing schemes when updating the complete authorization array.
+Next configure tools and consent. Test two users with deliberately different source rights, then verify the independent telemetry pipeline.
+Source: Microsoft Learn: source deployment; configure endpoint; tool auth
+
+00:06:10.990 | Endpoint works. Work IQ denies.
+When endpoint access succeeds but Work IQ fails, follow the user and call context into the connection.
+Check consent, source access, and policy.
+Broader Azure role assignments are not a repair for a missing downstream delegated grant.
+Source: Microsoft Learn: user delegation; toolbox authentication
+
+00:06:24.659 | Token works. ARM denies.
+When an ARM token is valid but the operation fails, authentication has already succeeded.
+Inspect the agent principal's effective Azure roles and Azure Policy at the target.
+Grant only the intended action at a narrow scope, never an operator credential fallback.
+Source: Azure architect sample; Microsoft Learn: token service
+
+00:06:41.087 | Export succeeds. Activity is empty.
+When export looks successful but Activity is empty, do not change unrelated endpoint or tool permissions.
+Check the exporting identity and write grant, then the ingestion result, invocation root, and conversation correlation.
+Find the failed boundary before broadening access.
+Source: Microsoft Learn: direct OpenTelemetry troubleshooting
+
+00:06:56.988 | Access to the agent is not access as the user.
+Every boundary asks its own question.
+The caller opens a conversation. The runtime has its own identity. Connections and resources decide what that identity may actually do.
+Follow the request, keep credentials and context distinct, and fix the permission that really failed.
+Source: Based on the architect samples and Microsoft Learn
+
+00:07:11.958 | An architectural model. Not a live tenant test.
+This film is an independent technical explanation based on the repository and Microsoft Learn, reviewed December eighteenth, twenty twenty six.
+Preview features can change. Diagrams are illustrative, and the reported ingestion failure was not independently reproduced.
+Source references and the full transcript accompany the video.
+Source: Original animation and script / locally synthesized narration

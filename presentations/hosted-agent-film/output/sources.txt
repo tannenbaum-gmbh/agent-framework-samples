@@ -1,0 +1,14 @@
+RESEARCH REFERENCES — 18 DECEMBER 2026
+
+endpoint: https://learn.microsoft.com/azure/foundry/agents/how-to/configure-agent-endpoint-authorization
+contract: https://learn.microsoft.com/azure/foundry/agents/concepts/hosted-agent-contract
+tokens: https://learn.microsoft.com/azure/foundry/agents/concepts/hosted-agent-token-service
+tools: https://learn.microsoft.com/azure/foundry/agents/how-to/tools/tool-authentication
+delegation: https://learn.microsoft.com/azure/foundry/agents/how-to/configure-user-delegation
+grant: https://learn.microsoft.com/azure/foundry/agents/how-to/grant-agent-365-permissions
+telemetry: https://learn.microsoft.com/microsoft-agent-365/developer/direct-open-telemetry-troubleshooting
+attributes: https://learn.microsoft.com/microsoft-agent-365/developer/observability-attribute-reference
+repository: https://github.com/tannenbaum-gmbh/agent-framework-samples/tree/45984170f1432d6d8edb6432da1c9a8a69fc4508
+
+Voice model: https://huggingface.co/rhasspy/piper-voices/blob/main/en/en_US/ljspeech/high/MODEL_CARD
+Dataset: https://keithito.com/LJ-Speech-Dataset/
