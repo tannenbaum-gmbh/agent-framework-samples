@@ -1,0 +1,9 @@
+.venv/
+.cache/
+output/*
+!output/boundaries-hosted-agent.mp4
+!output/captions.srt
+!output/transcript.txt
+!output/sources.txt
+!output/poster.png
+__pycache__/
