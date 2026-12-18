@@ -1,0 +1,341 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#0c1212" />
+    <meta name="description" content="An interactive architecture field guide to Foundry Agent Service setup, capability settings, and Foundry IQ." />
+    <link rel="icon" href="data:," />
+    <title>Foundry, piece by piece | Architecture Field Guide</title>
+    <style>
+      :root {
+        font-family: "Segoe UI", "Helvetica Neue", Arial, sans-serif;
+        color: #e6ece5;
+        background: #0c1212;
+        font-synthesis: none;
+        text-rendering: optimizeLegibility;
+        -webkit-font-smoothing: antialiased;
+        --muted: #9eafa5;
+        --lime: #c2f294;
+        --line: #293630;
+      }
+      * { box-sizing: border-box; }
+      body { margin: 0; min-width: 360px; }
+      button, a { font: inherit; -webkit-tap-highlight-color: transparent; }
+      button { cursor: pointer; color: inherit; border: 0; }
+      a { color: inherit; }
+      button:focus-visible, a:focus-visible, summary:focus-visible { outline: 2px solid var(--lime); outline-offset: 4px; }
+      .skip { position: fixed; top: -80px; left: 16px; z-index: 20; padding: 14px; color: #0c1212; background: var(--lime); }
+      .skip:focus { top: 10px; }
+      .topbar { height: 77px; display: flex; align-items: center; gap: 30px; padding: 0 30px; border-bottom: 1px solid var(--line); }
+      .brand { display: flex; align-items: center; gap: 12px; text-decoration: none; font-size: 13px; font-weight: 650; letter-spacing: 1.4px; white-space: nowrap; }
+      .brand-mark { color: var(--lime); font-size: 20px; }
+      .brand-light { font-size: 10px; color: #a4b1a7; font-weight: 400; letter-spacing: 1.8px; }
+      .top-center { margin-left: auto; font-size: 9px; letter-spacing: 1.7px; color: var(--muted); display: flex; align-items: center; gap: 8px; }
+      .dot { width: 5px; height: 5px; background: var(--lime); border-radius: 50%; display: inline-block; flex: 0 0 auto; }
+      .source-button { background: transparent; border: 1px solid #3c4a3e; padding: 9px 13px; font-size: 11px; }
+      .source-button:hover { border-color: var(--lime); }
+      .workspace { display: grid; grid-template-columns: 215px minmax(0, 1fr); min-height: calc(100vh - 77px); }
+      .workspace > aside[aria-label="Presentation chapters"] { border-right: 1px solid var(--line); padding: 35px 20px 24px 26px; display: flex; flex-direction: column; }
+      .eyebrow, .label { font-family: monospace; text-transform: uppercase; font-size: 9px; letter-spacing: 1.6px; color: #afc1a8; }
+      .side-title { margin: 16px 0 25px; font-size: 22px; font-weight: 450; letter-spacing: -.5px; line-height: 1.25; }
+      .rule { height: 1px; background: var(--line); margin-bottom: 22px; }
+      nav { display: flex; flex-direction: column; gap: 5px; }
+      .chapter { display: flex; align-items: center; gap: 12px; padding: 11px 8px 11px 0; background: transparent; text-align: left; font-size: 11px; color: #a4b0a7; }
+      .chapter > span:first-child { font-family: monospace; color: #7f9285; font-size: 10px; }
+      .chapter[aria-current="step"] { color: var(--lime); }
+      .chapter[aria-current="step"] > span:first-child { color: var(--lime); }
+      .chapter:hover { color: #fff; }
+      .side-bottom { margin-top: auto; padding-top: 40px; }
+      .preview { color: var(--lime); font-family: monospace; font-size: 8px; letter-spacing: 1.5px; border: 1px solid #3b4e31; padding: 5px 6px; }
+      .side-bottom p { color: var(--muted); font-size: 11px; line-height: 1.8; margin: 19px 0 0; }
+      main { padding: 21px 35px 28px; max-width: 1800px; width: 100%; min-width: 0; margin: 0 auto; }
+      .intro { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 20px; align-items: end; margin-bottom: 18px; }
+      .intro .eyebrow { margin-bottom: 9px; }
+      h1 { font-size: clamp(24px, 2.4vw, 36px); font-weight: 400; letter-spacing: -1px; line-height: 1.18; margin: 0; }
+      h1 span { color: var(--lime); }
+      .intro p { max-width: 820px; font-size: 12px; line-height: 1.7; color: #acbbb0; margin: 8px 0 0; }
+      .stamp { white-space: nowrap; display: flex; align-items: baseline; gap: 6px; }
+      .stamp b { font-size: 38px; color: #22312a; font-weight: 350; letter-spacing: -2px; }
+      .stamp small { font-family: monospace; font-size: 11px; color: #7d9183; }
+      .content { display: grid; grid-template-columns: minmax(0, 1fr) 278px; gap: 28px; }
+      .panel { min-width: 0; border: 1px solid #314236; background: #101a18; }
+      .panel-head { min-height: 45px; padding: 0 15px; display: flex; align-items: center; justify-content: space-between; gap: 12px; border-bottom: 1px solid #28372e; }
+      .panel-head .label { color: #becdbb; font-size: 8px; letter-spacing: 1.1px; }
+      .panel-head small { font-family: monospace; color: #93a68f; font-size: 8px; }
+      .visual { min-height: 340px; padding: clamp(18px, 3vw, 38px); display: flex; flex-direction: column; justify-content: center; position: relative; overflow: hidden; background-image: linear-gradient(#1b30262b 1px, transparent 1px), linear-gradient(90deg, #1b30262b 1px, transparent 1px); background-size: 25px 25px; }
+      .visual-foot { min-height: 39px; padding: 0 14px; display: flex; align-items: center; justify-content: space-between; border-top: 1px solid #28372e; color: #a7b99f; font-size: 8px; gap: 12px; }
+      .visual-foot strong { color: var(--lime); font-weight: 500; }
+      .flow { display: grid; grid-template-columns: repeat(var(--cols, 3), minmax(0, 1fr)); gap: 10px; align-items: stretch; }
+      .node { position: relative; border: 1px solid #3c4d35; padding: 14px 13px; background: #16231c; min-height: 112px; }
+      .node:not(:last-child)::after { content: "→"; position: absolute; right: -17px; top: 43%; z-index: 2; color: #8ca77a; font-size: 17px; }
+      .node .label { font-size: 7px; color: #a3bf90; letter-spacing: 1px; }
+      .node h2, .node h3 { font-size: 14px; font-weight: 500; margin: 12px 0 7px; color: #e0eadb; }
+      .node p { font-size: 10px; line-height: 1.65; color: #a6b59d; margin: 0; }
+      .node.highlight { border-color: #708b58; background: #202f21; }
+      .split { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+      .card { border: 1px solid #344432; background: #111b16; padding: 17px; min-width: 0; }
+      .card .label { font-size: 8px; color: var(--lime); }
+      .card h2 { font-size: 19px; font-weight: 450; margin: 10px 0 8px; }
+      .card p { font-size: 11px; color: #b0c1a5; line-height: 1.75; margin: 0 0 12px; }
+      .card ul { padding-left: 17px; margin: 0; color: #c5d3bd; font-size: 10px; line-height: 1.9; }
+      .card.basic { border-top: 2px solid #8fc2b3; }
+      .card.standard { border-top: 2px solid var(--lime); }
+      .resource-row { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 12px; }
+      .chip { display: inline-block; border: 1px solid #40533c; background: #18251b; padding: 6px 8px; color: #c3d6b3; font-family: monospace; font-size: 8px; }
+      .stack { display: grid; gap: 8px; }
+      .layer { border: 1px solid #374638; background: #121d17; padding: 12px 14px; display: grid; grid-template-columns: 150px minmax(0, 1fr); gap: 12px; align-items: center; }
+      .layer strong { color: #d7e8cb; font-size: 11px; font-weight: 500; }
+      .layer small { color: #a8b9a2; font-size: 10px; line-height: 1.7; }
+      .layer.account { border-left: 2px solid #86ddd3; }
+      .layer.project { border-left: 2px solid var(--lime); }
+      .layer.note { border-left: 2px solid #b5a2cf; }
+      .connection-pills { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 7px; }
+      .connection-pills span { font-family: monospace; font-size: 8px; color: #c8daba; background: #1d2b20; border: 1px solid #40533c; padding: 4px 6px; }
+      .legacy { background: #1d1925; border-color: #524266; }
+      .legacy .label { color: #d3b8f1; }
+      .legacy-callout { margin-top: 10px; border-left: 2px solid #b5a2cf; padding: 9px 12px; color: #c6bad3; font-size: 10px; line-height: 1.7; background: #211d2b; }
+      .bridge { margin: 12px auto; text-align: center; color: #94aa87; font-size: 11px; }
+      .bridge strong { color: var(--lime); font-weight: 500; }
+      .paths { display: grid; gap: 12px; }
+      .path { display: grid; grid-template-columns: 145px minmax(0, 1fr); gap: 13px; align-items: center; border: 1px solid #374638; background: #121d17; padding: 14px; }
+      .path .path-title { color: var(--lime); font-size: 11px; }
+      .path p { color: #aebda6; font-size: 10px; line-height: 1.7; margin: 0; }
+      .path .mini-flow { margin-top: 7px; display: flex; align-items: center; gap: 7px; flex-wrap: wrap; color: #cedcc4; font-family: monospace; font-size: 8px; }
+      .path .mini-flow span { border: 1px solid #42533c; padding: 5px 7px; background: #1a281d; }
+      .path .mini-flow b { color: #87a777; font-weight: 400; }
+      .note-panel { padding-top: 2px; }
+      .notes-head { border-bottom: 1px solid var(--line); padding: 0 0 14px; display: flex; justify-content: space-between; color: #a8b99f; font-family: monospace; font-size: 8px; letter-spacing: 1.3px; }
+      .notes-head span:last-child { color: #859c80; }
+      .notes article { position: relative; padding: 17px 0 16px 24px; border-bottom: 1px solid var(--line); }
+      .num { position: absolute; left: 0; top: 20px; font-family: monospace; font-size: 8px; color: #90ad7e; }
+      .notes h2 { font-size: 13px; font-weight: 500; margin: 0 0 8px; color: #dce8d5; }
+      .notes article p { color: #a8b9a2; font-size: 10px; line-height: 1.8; margin: 0; }
+      .takeaway { margin-top: 19px; border: 1px solid #33422f; background: linear-gradient(110deg, #1a2718, #121b14); display: flex; align-items: center; gap: 17px; padding: 15px 19px; }
+      .takeaway > span:first-child { font-family: monospace; font-size: 8px; color: #b8d69e; letter-spacing: 1px; white-space: nowrap; }
+      .takeaway p { margin: 0; font-size: 12px; color: #d7e8cb; line-height: 1.55; }
+      .takeaway .mark { margin-left: auto; font-size: 20px; color: var(--lime); }
+      .footer { display: flex; justify-content: space-between; align-items: center; gap: 20px; padding-top: 20px; }
+      .meta { font-family: monospace; font-size: 7px; letter-spacing: .8px; color: #a9b69f; }
+      .meta .dot { width: 4px; height: 4px; margin-right: 7px; }
+      .meta small { display: block; font-family: "Segoe UI", sans-serif; font-size: 9px; margin-top: 7px; color: #91a28a; letter-spacing: .1px; }
+      .controls { display: flex; align-items: center; gap: 15px; }
+      .controls > span { font-family: monospace; font-size: 10px; color: #c1d3b5; }
+      .controls > span small { color: #90a385; }
+      .control { width: 34px; height: 34px; border: 1px solid #384b32; background: transparent; }
+      .control:hover:not(:disabled) { border-color: var(--lime); color: var(--lime); }
+      .control:disabled { opacity: .4; cursor: not-allowed; }
+      .next { display: flex; align-items: center; gap: 14px; background: var(--lime); color: #213019; padding: 12px 15px; font-size: 11px; font-weight: 550; }
+      .next:hover { background: #d5ffb2; }
+      dialog { width: min(600px, calc(100% - 24px)); max-height: 85vh; padding: 0; background: #121b16; color: #e1eadb; border: 1px solid #536c42; }
+      dialog::backdrop { background: #020805b8; backdrop-filter: blur(4px); }
+      .dialog-inner { padding: 23px 26px; }
+      .dialog-top { display: flex; justify-content: space-between; align-items: center; }
+      .dialog-top h2 { font-size: 23px; font-weight: 400; margin: 0; }
+      .close { background: transparent; border: 1px solid #3c4a3e; padding: 7px 10px; }
+      .sources-list { list-style: none; padding: 0; margin: 18px 0 0; }
+      .sources-list li { padding: 13px 0; border-top: 1px solid #2e3e28; }
+      .sources-list a { color: var(--lime); font-size: 11px; line-height: 1.6; text-underline-offset: 4px; }
+      .sources-list small { display: block; color: #92a18f; font-size: 9px; margin-top: 5px; }
+      @media (max-width: 1050px) {
+        .content { grid-template-columns: minmax(0, 1fr) 240px; gap: 20px; }
+        main { padding-left: 24px; padding-right: 24px; }
+        .node h2, .node h3 { font-size: 12px; }
+      }
+      @media (max-width: 780px) {
+        .topbar { height: 64px; padding: 0 16px; gap: 12px; }
+        .top-center { display: none; }
+        .workspace { grid-template-columns: minmax(0, 1fr); min-height: calc(100vh - 64px); }
+        .workspace > aside[aria-label="Presentation chapters"] { border-right: 0; border-bottom: 1px solid var(--line); padding: 12px 15px; }
+        .side-title, .side-bottom, .rule, .workspace > aside[aria-label="Presentation chapters"] > .eyebrow { display: none; }
+        nav { flex-direction: row; overflow-x: auto; gap: 5px; }
+        .chapter { flex: 0 0 auto; padding: 8px; border: 1px solid transparent; }
+        .chapter[aria-current="step"] { border-color: #40533c; background: #152019; }
+        main { padding: 18px 15px 24px; }
+        .content { grid-template-columns: 1fr; gap: 21px; }
+        .visual { min-height: 320px; }
+        .notes { display: grid; grid-template-columns: 1fr 1fr; gap: 0 18px; }
+        .notes-head { grid-column: 1 / -1; }
+        .stamp b { font-size: 28px; }
+      }
+      @media (max-width: 540px) {
+        .brand-light { display: none; }
+        .intro { grid-template-columns: 1fr; }
+        .stamp { display: none; }
+        .split { grid-template-columns: 1fr; }
+        .flow { grid-template-columns: 1fr; }
+        .node { min-height: 0; }
+        .node:not(:last-child)::after { content: "↓"; top: auto; right: 12px; bottom: -19px; }
+        .layer { grid-template-columns: 1fr; gap: 5px; }
+        .path { grid-template-columns: 1fr; }
+        .notes { grid-template-columns: 1fr; }
+        .footer { align-items: flex-start; flex-wrap: wrap; }
+        .controls { gap: 8px; }
+        .next { padding: 11px 12px; gap: 8px; }
+        .meta { max-width: 130px; line-height: 1.6; }
+        .takeaway { align-items: flex-start; gap: 10px; }
+        .takeaway > span:first-child { padding-top: 3px; }
+      }
+      @media (prefers-reduced-motion: reduce) { *, *::before, *::after { scroll-behavior: auto !important; transition-duration: .01ms !important; } }
+    </style>
+  </head>
+  <body>
+    <a class="skip" href="#main">Skip to presentation</a>
+    <header class="topbar">
+      <a class="brand" href="#" aria-label="Foundry field guide home"><span class="brand-mark">◈</span><span>FOUNDRY <span class="brand-light">/ ARCHITECTURE FIELD GUIDE</span></span></a>
+      <div class="top-center"><span class="dot"></span> A FIELD GUIDE TO AGENT SERVICE</div>
+      <button class="source-button" id="open-sources" type="button">Sources &amp; evidence</button>
+    </header>
+    <div class="workspace">
+      <aside aria-label="Presentation chapters">
+        <div class="eyebrow">The system, mapped</div>
+        <div class="side-title">Foundry,<br />piece by piece<span style="color:var(--lime)">.</span></div>
+        <div class="rule"></div>
+        <nav id="chapters"></nav>
+        <div class="side-bottom"><span class="preview">ARCHITECTURE GUIDE</span><p>Separate the agent you build from the data services it uses—and the places those services keep their state.</p></div>
+      </aside>
+      <main id="main">
+        <section class="intro" aria-live="polite">
+          <div><div class="eyebrow" id="eyebrow"></div><h1 id="title"></h1><p id="description"></p></div>
+          <div class="stamp"><b id="slide-number"></b><small>/ 06</small></div>
+        </section>
+        <div class="content">
+          <section class="panel" aria-label="Architecture diagram">
+            <div class="panel-head"><span class="label" id="diagram-title"></span><small id="diagram-tag"></small></div>
+            <div class="visual" id="visual"></div>
+            <div class="visual-foot"><span>BOUNDARY CHECK</span><strong id="boundary"></strong></div>
+          </section>
+          <aside class="note-panel" aria-label="Field notes">
+            <div class="notes-head"><span>FIELD NOTES</span><span id="evidence"></span></div>
+            <div class="notes" id="notes"></div>
+          </aside>
+        </div>
+        <div class="takeaway"><span>TAKEAWAY</span><p id="takeaway"></p><span class="mark">↗</span></div>
+        <footer class="footer">
+          <div class="meta"><span class="dot"></span> MICROSOFT FOUNDRY / AGENT SERVICE<small>Documentation checked 18 Dec 2026 · Product details can change</small></div>
+          <div class="controls">
+            <button class="control" id="previous" type="button" aria-label="Previous chapter">←</button>
+            <span id="counter"></span>
+            <button class="next" id="next" type="button">Next <span aria-hidden="true">→</span></button>
+          </div>
+        </footer>
+      </main>
+    </div>
+    <dialog id="sources-dialog" aria-labelledby="sources-heading">
+      <div class="dialog-inner">
+        <div class="dialog-top"><h2 id="sources-heading">Sources &amp; evidence</h2><button class="close" id="close-sources" type="button">Close</button></div>
+        <p style="color:#aebda6;font-size:11px;line-height:1.75">This guide distinguishes current capability settings from the older capability-host resource model. It describes documented product behavior, not a live tenant configuration. Microsoft Learn content is subject to change.</p>
+        <ul class="sources-list">
+          <li><a href="https://learn.microsoft.com/azure/foundry/agents/environment-setup" target="_blank" rel="noreferrer">Set up your environment for Foundry Agent Service</a><small>Basic vs. standard setup; resources and setup choices</small></li>
+          <li><a href="https://learn.microsoft.com/azure/foundry/agents/concepts/standard-agent-setup" target="_blank" rel="noreferrer">Standard agent setup</a><small>Customer-owned resource mapping, capability settings, provisioning, and managed identity roles</small></li>
+          <li><a href="https://learn.microsoft.com/azure/foundry/agents/concepts/capability-hosts" target="_blank" rel="noreferrer">Capability hosts</a><small>Legacy reference: account/project scope, no inheritance of host configuration, and constraints</small></li>
+          <li><a href="https://learn.microsoft.com/azure/foundry/agents/how-to/tools/file-search" target="_blank" rel="noreferrer">File search tool</a><small>File upload, vector stores, and support for Basic and Standard setup</small></li>
+          <li><a href="https://learn.microsoft.com/azure/foundry/agents/how-to/foundry-iq-connect" target="_blank" rel="noreferrer">Connect agents to Foundry IQ knowledge bases</a><small>Remote knowledge retrieval via MCP and project identity</small></li>
+          <li><a href="https://learn.microsoft.com/azure/foundry/agents/concepts/hosted-agents" target="_blank" rel="noreferrer">Hosted agents</a><small>Code-owned agent runtime, endpoint, sandbox, identity, and session behavior</small></li>
+        </ul>
+      </div>
+    </dialog>
+    <script>
+      const chapters = [
+        {
+          short: "The map", eyebrow: "Start with the boundaries", title: "One agent.", accent: "Three separate choices.",
+          description: "Foundry setup is easier to reason about when agent type, data ownership, and knowledge retrieval are treated as separate decisions—not one deployment switch.",
+          diagram: "01 / THE FOUNDRY AGENT LANDSCAPE", tag: "THREE DECISIONS", boundary: "Agent code ≠ data setup ≠ knowledge source",
+          visual: `<div class="flow" style="--cols:3"><div class="node"><span class="label">CHOICE 01</span><h2>Agent type</h2><p>Prompt agent or hosted agent? Define behavior in Foundry, or bring your own code and framework.</p></div><div class="node highlight"><span class="label">CHOICE 02</span><h2>Agent Service setup</h2><p>Basic or Standard? Microsoft-managed or customer-owned Agent Service data resources.</p></div><div class="node"><span class="label">CHOICE 03</span><h2>Knowledge path</h2><p>Built-in File Search, a Foundry IQ knowledge base, or another tool/data source.</p></div></div>`,
+          notes: [["01","Hosted is an agent type","Hosted agents run your packaged code in Foundry-managed infrastructure. That says who owns the agent runtime—not who owns its data stores."],["02","Basic / Standard is data setup","This choice describes where Agent Service stores supported data. Both setup options can host agents."],["03","Foundry IQ is a service","A knowledge base can be connected as a tool. It is not the same thing as the Agent Service setup choice."]],
+          takeaway: "Pick the runtime, data ownership model, and knowledge integration independently.",
+          sources: ["hosted","environment","iq"]
+        },
+        {
+          short: "Basic vs. Standard", eyebrow: "Choice 02 / Data ownership", title: "Same Agent Service.", accent: "Different data owners.",
+          description: "Basic and Standard describe who provides the Agent Service data resources. They do not mean “prompt agent” versus “hosted agent.”",
+          diagram: "02 / BASIC AND STANDARD", tag: "BOTH SUPPORT HOSTED AGENTS", boundary: "Networking is a separate choice; both can be isolated",
+          visual: `<div class="split"><div class="card basic"><span class="label">BASIC SETUP</span><h2>Platform-managed</h2><p>Foundry provides and manages the Agent Service data resources. The shortest path when you don't need direct administration of those stores.</p><ul><li>Conversation / thread data</li><li>Uploaded files</li><li>Vector stores for File Search</li><li>Private endpoints and VNet isolation are supported</li></ul></div><div class="card standard"><span class="label">STANDARD SETUP</span><h2>Your Azure resources</h2><p>You bring the supported data stores and govern them in your Azure tenant.</p><ul><li>Azure Cosmos DB — conversation/state data</li><li>Azure Storage — uploaded files</li><li>Foundry IQ / Azure AI Search — vector stores</li><li>Eligible data can use your storage governance and CMK</li></ul></div></div>`,
+          notes: [["Not the same as hosting","Agent type is independent","A prompt agent or a hosted, code-owned agent can use either setup. Choose Standard for ownership, governance, and direct resource control—not because the agent is hosted."],["Networking","No forced Standard choice","Private endpoints and virtual-network isolation are supported for Basic as well as Standard. A VNet requirement alone does not force BYO data stores."],["Hosted sessions","A separate storage story","Hosted-agent session files and durable state have their own storage semantics; don’t infer that every runtime artifact follows the Agent Service File Search storage path."]],
+          takeaway: "Standard trades extra resource ownership and role configuration for more direct data control; Basic is not “less hosted.”",
+          sources: ["environment","standard","hosted"]
+        },
+        {
+          short: "Capability settings", eyebrow: "Choice 02 / Current configuration model", title: "Defaults at account.", accent: "Overrides per project.",
+          description: "In the current Standard setup guidance, capability settings name the stores for agent state, vector data, and files. Account-level values establish defaults; a project can choose a different store.",
+          diagram: "03 / CURRENT CAPABILITY SETTINGS", tag: "ACCOUNT → PROJECT", boundary: "Project values can override individual stores",
+          visual: `<div class="stack"><div class="layer account"><strong>Foundry account</strong><div><small>Set resource defaults for projects created under this account.</small><div class="connection-pills"><span>Cosmos DB</span><span>Storage</span><span>Foundry IQ</span></div></div></div><div class="bridge">defaults flow to new project <strong>↓</strong></div><div class="layer project"><strong>Foundry project</strong><div><small>Inherit account values, or override a store where this project needs a different resource.</small><div class="connection-pills"><span>threads → Cosmos DB</span><span>files → Storage</span><span>vectors → Foundry IQ</span></div></div></div><div class="layer note"><strong>Provisioning + access</strong><small>Agent Service provisions its infrastructure/connections. Project managed identities need the required roles on customer-owned resources; these are runtime permissions, separate from setup permissions.</small></div></div>`,
+          notes: [["Account scope","Defaults for projects","Configure shared resources at the account. In this model, account settings are defaults—not a claim that every project must use identical stores."],["Project scope","Use an override intentionally","Project-level settings can replace an individual store. Verify the effective project values and resource connections after provisioning."],["Plan before create","Changes are constrained","Current Standard setup documentation says capability-settings-managed connections are immutable while in use and existing project capability settings can't be updated; recreate the project to change its resource mapping."],["Avoid terminology drift","“Capability settings”","This current settings model is not interchangeable with the older REST capability-host resource. The two have different inheritance behavior—next chapter."]],
+          takeaway: "For current capability settings: account is the default; project is the place to specialize.",
+          sources: ["standard"]
+        },
+        {
+          short: "Capability hosts", eyebrow: "Terminology check / Legacy REST resource", title: "Capability host ≠", accent: "capability settings.",
+          description: "The capability-host documentation is retained for reference. It describes an older REST subresource model with a different account/project relationship.",
+          diagram: "04 / LEGACY CAPABILITY-HOST MODEL", tag: "DO NOT CONFUSE THE TWO", boundary: "Connections can inherit; host configuration does not",
+          visual: `<div class="stack"><div class="layer account legacy"><strong>Account capability host</strong><div><small>Enables Agent Service at the account scope (<code>capabilityHostKind: Agents</code>). It can reference account-level connections.</small><div class="connection-pills"><span>account connections</span></div></div></div><div class="bridge">connection objects may be inherited <strong>↓</strong> · host settings are not</div><div class="layer project legacy"><strong>Project capability host</strong><div><small>The project host explicitly selects the resources Agent Service uses for that project. Reference the desired connection names here.</small><div class="connection-pills"><span>threadStorageConnections</span><span>storageConnections</span><span>vectorStoreConnections</span></div></div></div></div><div class="legacy-callout">Legacy capability-host config is not automatically inherited from account to project. An account connection might be available in a new project, but the project still needs its own host configuration that explicitly references the connections.</div>`,
+          notes: [["Account host","Enable the service","In the legacy model, the account host enables Agent Service for the account. Its referenced resource configuration does not automatically become the project host."],["Project host","Runtime resource selection","The project capability host is what the service reads to determine the project’s thread, file, and vector resources."],["Constraints","Treat as provision-time config","One active host per scope; the project host requires an account host. The legacy docs say host configuration can't be updated—delete and recreate."],["Current guidance","Use the right doc",`<a href="https://learn.microsoft.com/azure/foundry/agents/concepts/capability-hosts#optional-account-level-connections-with-project-capability-hosts" target="_blank" rel="noreferrer">Microsoft Learn: account-level connections and project capability-host inheritance</a>. The article points new setups to current capability settings; this legacy model remains useful when inspecting older deployments.`]],
+          takeaway: "Legacy capability hosts: account and project hosts are separate; account connections may carry over, account host configuration does not.",
+          sources: ["hosts","standard"]
+        },
+        {
+          short: "Where IQ fits", eyebrow: "Choice 03 / Knowledge integration", title: "Foundry IQ is a tool path.", accent: "Not a setup mode.",
+          description: "A Foundry IQ knowledge base can be integrated with an agent in either Basic or Standard setup. The agent calls the knowledge base through a project connection and MCP.",
+          diagram: "05 / REMOTE KNOWLEDGE PATH", tag: "WORKS WITH BASIC OR STANDARD", boundary: "Knowledge retrieval is distinct from Agent Service storage",
+          visual: `<div class="paths"><div class="path"><div class="path-title">Hosted agent</div><div><p>Connect an external or separately managed Foundry IQ knowledge base as a remote tool. The agent uses its project identity and Search permissions to retrieve knowledge.</p><div class="mini-flow"><span>Hosted agent</span><b>→</b><span>RemoteTool / MCP</span><b>→</b><span>Foundry IQ knowledge base</span></div></div></div><div class="path"><div class="path-title">Prompt agent</div><div><p>The same knowledge-base integration pattern is available to Agent Service agents; the connection and permissions are still required.</p><div class="mini-flow"><span>Prompt agent</span><b>→</b><span>Project connection</span><b>→</b><span>Foundry IQ knowledge base</span></div></div></div></div><div class="legacy-callout" style="border-color:#86ddd3;background:#152420;color:#b9d1c5">This is separate from the Foundry IQ resource that Standard setup can use for Agent Service’s own File Search vector stores.</div>`,
+          notes: [["Independent integration","Basic or Standard","A knowledge base is a service/tool integration. It does not require the project to use Standard setup. The Foundry IQ resource and knowledge base can be connected separately."],["MCP connection","Project identity","The remote-tool connection targets the knowledge base MCP endpoint. The project identity needs the documented Search access; network restrictions must also allow the call."],["Hosted code","You still choose the tool","A hosted agent can call Foundry IQ through a toolbox/MCP integration or another supported client. Hosted runtime does not make IQ automatic."],["Separate the lanes","Two ways to use IQ","Remote knowledge-base retrieval is not the same as the Agent Service vector-store backend used by built-in File Search in Standard setup."]],
+          takeaway: "Treat Foundry IQ as an independently connected knowledge service unless you deliberately use it as Standard setup’s File Search backend.",
+          sources: ["iq","hosted"]
+        },
+        {
+          short: "File Search & decision", eyebrow: "The coupling / Built-in upload feature", title: "One specific exception:", accent: "built-in File Search.",
+          description: "The main Basic/Standard link to Foundry IQ is Agent Service File Search: uploads enter a vector-store pipeline. Standard routes that pipeline through your connected Foundry IQ resource.",
+          diagram: "06 / FILE SEARCH + PICK A PATH", tag: "A NARROW, IMPORTANT COUPLING", boundary: "File Search is not the whole hosted-agent file system",
+          visual: `<div class="split"><div class="card basic"><span class="label">BASIC · BUILT-IN FILE SEARCH</span><h2>Managed search backend</h2><p>Upload files → create a vector store → attach File Search. Foundry manages the underlying data resources.</p><div class="resource-row"><span class="chip">Managed file storage</span><span class="chip">Managed search</span></div></div><div class="card standard"><span class="label">STANDARD · BUILT-IN FILE SEARCH</span><h2>Your connected resources</h2><p>Upload files to your connected Storage; vector stores use your connected Foundry IQ (Azure AI Search) resource.</p><div class="resource-row"><span class="chip">Your Storage</span><span class="chip">Your Foundry IQ</span></div></div></div><div class="legacy-callout">Separate it from: (1) a remote Foundry IQ knowledge base tool, and (2) hosted-agent session files/state such as <code>$HOME</code> or <code>/files</code>. Those are different paths.</div>`,
+          notes: [["Need a knowledge base?","Connect IQ separately","Use the MCP/RemoteTool route when you want Foundry IQ knowledge sources, retrieval orchestration, or citations. It can coexist with either setup."],["Need uploaded-file search?","Choose a backend","Built-in File Search is supported in both setups. Standard setup places the uploads and vector-store data in your connected Storage and Foundry IQ resources."],["Need direct control?","Standard setup","Choose Standard if your governance requires ownership of the relevant stores, direct resource administration, or eligible customer-managed keys. Plan resource roles and lifecycle."],["Keep the scope clear","Not every upload","This dependency describes the Agent Service File Search upload/vector-store feature—not every file handled by custom agent code or hosted session storage."]],
+          takeaway: "Foundry IQ is mostly independent of Basic vs. Standard; it becomes part of the selected setup when Standard’s built-in File Search uses the customer-connected search resource.",
+          sources: ["files","standard","iq","hosted"]
+        }
+      ];
+      let active = 0;
+      const $ = (id) => document.getElementById(id);
+      function render() {
+        const slide = chapters[active];
+        $("chapters").innerHTML = chapters.map((item, index) => `<button class="chapter" type="button" data-index="${index}" aria-current="${index === active ? "step" : "false"}"><span>${String(index + 1).padStart(2, "0")}</span><span>${item.short}</span></button>`).join("");
+        $("eyebrow").textContent = slide.eyebrow;
+        $("title").innerHTML = `${slide.title} <span>${slide.accent}</span>`;
+        $("description").textContent = slide.description;
+        $("slide-number").textContent = String(active + 1).padStart(2, "0");
+        $("diagram-title").textContent = slide.diagram;
+        $("diagram-tag").textContent = slide.tag;
+        $("visual").innerHTML = slide.visual;
+        $("boundary").textContent = slide.boundary;
+        $("evidence").textContent = `0${active + 1} / 06`;
+        $("notes").innerHTML = slide.notes.map(([title, body], index) => `<article><span class="num">${String(index + 1).padStart(2, "0")}</span><h2>${title}</h2><p>${body}</p></article>`).join("");
+        $("takeaway").textContent = slide.takeaway;
+        $("counter").innerHTML = `${String(active + 1).padStart(2, "0")} <small>/ 06</small>`;
+        $("previous").disabled = active === 0;
+        $("next").innerHTML = active === chapters.length - 1 ? 'Restart <span aria-hidden="true">↻</span>' : 'Next <span aria-hidden="true">→</span>';
+        document.title = `${slide.short} | Foundry, piece by piece`;
+      }
+      function go(index) {
+        active = (index + chapters.length) % chapters.length;
+        render();
+      }
+      $("chapters").addEventListener("click", (event) => {
+        const button = event.target.closest("button[data-index]");
+        if (button) go(Number(button.dataset.index));
+      });
+      $("previous").addEventListener("click", () => go(active - 1));
+      $("next").addEventListener("click", () => go(active === chapters.length - 1 ? 0 : active + 1));
+      document.addEventListener("keydown", (event) => {
+        if ($("sources-dialog").open || event.altKey || event.ctrlKey || event.metaKey) return;
+        if (event.key === "ArrowRight") go(active + 1);
+        if (event.key === "ArrowLeft") go(active - 1);
+        if (event.key === "Home") go(0);
+        if (event.key === "End") go(chapters.length - 1);
+      });
+      $("open-sources").addEventListener("click", () => $("sources-dialog").showModal());
+      $("close-sources").addEventListener("click", () => $("sources-dialog").close());
+      $("sources-dialog").addEventListener("click", (event) => {
+        if (event.target === $("sources-dialog")) $("sources-dialog").close();
+      });
+      render();
+    </script>
+  </body>
+</html>
