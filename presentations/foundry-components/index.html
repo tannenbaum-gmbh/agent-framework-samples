@@ -294,9 +294,12 @@
       ];
       let active = 0;
       const $ = (id) => document.getElementById(id);
+      $("chapters").innerHTML = chapters.map((item, index) => `<button class="chapter" type="button" data-index="${index}" aria-current="false"><span>${String(index + 1).padStart(2, "0")}</span><span>${item.short}</span></button>`).join("");
       function render() {
         const slide = chapters[active];
-        $("chapters").innerHTML = chapters.map((item, index) => `<button class="chapter" type="button" data-index="${index}" aria-current="${index === active ? "step" : "false"}"><span>${String(index + 1).padStart(2, "0")}</span><span>${item.short}</span></button>`).join("");
+        $("chapters").querySelectorAll("button").forEach((button, index) => {
+          button.setAttribute("aria-current", index === active ? "step" : "false");
+        });
         $("eyebrow").textContent = slide.eyebrow;
         $("title").innerHTML = `${slide.title} <span>${slide.accent}</span>`;
         $("description").textContent = slide.description;
@@ -306,7 +309,7 @@
         $("visual").innerHTML = slide.visual;
         $("boundary").textContent = slide.boundary;
         $("evidence").textContent = `0${active + 1} / 06`;
-        $("notes").innerHTML = slide.notes.map(([title, body], index) => `<article><span class="num">${String(index + 1).padStart(2, "0")}</span><h2>${title}</h2><p>${body}</p></article>`).join("");
+        $("notes").innerHTML = slide.notes.map(([, title, body], index) => `<article><span class="num">${String(index + 1).padStart(2, "0")}</span><h2>${title}</h2><p>${body}</p></article>`).join("");
         $("takeaway").textContent = slide.takeaway;
         $("counter").innerHTML = `${String(active + 1).padStart(2, "0")} <small>/ 06</small>`;
         $("previous").disabled = active === 0;
@@ -325,10 +328,16 @@
       $("next").addEventListener("click", () => go(active === chapters.length - 1 ? 0 : active + 1));
       document.addEventListener("keydown", (event) => {
         if ($("sources-dialog").open || event.altKey || event.ctrlKey || event.metaKey) return;
-        if (event.key === "ArrowRight") go(active + 1);
-        if (event.key === "ArrowLeft") go(active - 1);
-        if (event.key === "Home") go(0);
-        if (event.key === "End") go(chapters.length - 1);
+        let destination;
+        switch (event.key) {
+          case "ArrowRight": destination = active + 1; break;
+          case "ArrowLeft": destination = active - 1; break;
+          case "Home": destination = 0; break;
+          case "End": destination = chapters.length - 1; break;
+          default: return;
+        }
+        event.preventDefault();
+        go(destination);
       });
       $("open-sources").addEventListener("click", () => $("sources-dialog").showModal());
       $("close-sources").addEventListener("click", () => $("sources-dialog").close());

@@ -12,6 +12,12 @@ server. It has no build step, dependencies, backend, or external runtime
 assets. Keyboard navigation: Left/Right for previous/next, Home/End for the
 first/last chapter.
 
+Run focused rendering and keyboard regression tests with Node.js:
+
+```bash
+node --test presentations/foundry-components/presentation.test.mjs
+```
+
 ## Evidence and scope
 
 Microsoft Learn was checked on **18 December 2026**. Product behavior and
